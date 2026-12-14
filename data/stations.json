@@ -1,0 +1,42 @@
+{
+  "sample_data": true,
+  "rate_unit": "pieces_per_hour",
+  "stations": [
+    {
+      "id": "collar",
+      "zone": "sewing",
+      "intensity": "moderate",
+      "rate": 45
+    },
+    {
+      "id": "sleeve",
+      "zone": "sewing",
+      "intensity": "moderate",
+      "rate": 35
+    },
+    {
+      "id": "button",
+      "zone": "sewing",
+      "intensity": "moderate",
+      "rate": 55
+    },
+    {
+      "id": "ironing",
+      "zone": "ironing",
+      "intensity": "heavy",
+      "rate": 28
+    },
+    {
+      "id": "finishing",
+      "zone": "finishing",
+      "intensity": "moderate",
+      "rate": 40
+    },
+    {
+      "id": "packing",
+      "zone": "finishing",
+      "intensity": "light",
+      "rate": 50
+    }
+  ]
+}

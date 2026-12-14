@@ -1,0 +1,91 @@
+import pytest
+from fastapi.testclient import TestClient
+
+import database
+import settings
+from api import app
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    db_path = tmp_path / "heatshift-test.db"
+    database.configure_database(f"sqlite:///{db_path.as_posix()}")
+    database.Base.metadata.drop_all(bind=database.engine)
+    database.init_db()
+    monkeypatch.setattr(settings, "ADMIN_KEY", "test-admin-key")
+    monkeypatch.setattr(settings, "ENABLE_MQTT", False)
+    with TestClient(app) as test_client:
+        yield test_client
+    database.engine.dispose()
+
+
+def _propose(client):
+    response = client.post("/plan", headers={"X-Admin-Key": "test-admin-key"})
+    assert response.status_code == 200
+    return response.json()
+
+
+def test_approve_records_exposure_and_requires_admin(client):
+    unauthorized = client.post("/plan")
+    assert unauthorized.status_code == 401
+    plan = _propose(client)
+    response = client.post(
+        "/approve",
+        headers={"X-Admin-Key": "test-admin-key"},
+        json={"plan_id": plan["plan_id"]},
+    )
+    assert response.status_code == 200
+    assert response.json()["status"] == "approved"
+    with database.SessionLocal() as session:
+        exposures = session.query(database.WorkerExposure).all()
+    assert len(exposures) == 8
+    assert client.get("/log").json()[0]["status"] == "approved"
+    database_path = database.engine.url.database
+    database.configure_database(f"sqlite:///{database_path}")
+    database.init_db()
+    assert client.get("/log").json()[0]["status"] == "approved"
+
+
+def test_override_validates_and_persists_reason_and_rest(client):
+    assert client.post("/approve", json={"plan_id": 1}).status_code == 401
+    plan = _propose(client)
+    stations = client.get("/stations").json()["stations"]
+    assert client.post(
+        "/override",
+        json={"plan_id": plan["plan_id"], "reason": "Not authorized", "assignments": {}},
+    ).status_code == 401
+    response = client.post(
+        "/override",
+        headers={"X-Admin-Key": "test-admin-key"},
+        json={
+            "plan_id": plan["plan_id"],
+            "reason": "Supervisor pauses all stations for the demonstration.",
+            "assignments": {station["id"]: None for station in stations},
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()["status"] == "overridden"
+    record = client.get("/log").json()[0]
+    assert record["reason"] == "Supervisor pauses all stations for the demonstration."
+    assert all(not slot["assignments"] for slot in record["plan"]["slots"][:1])
+    assert record["plan"]["solver_status"] == "supervisor_override"
+    for station_id, output in record["plan"]["station_output"].items():
+        expected = sum(
+            item["output_pieces"]
+            for slot in record["plan"]["slots"]
+            for item in slot["assignments"]
+            if item["station_id"] == station_id
+        )
+        assert output == pytest.approx(expected)
+    assert sum(worker["today_rest_minutes"] for worker in client.get("/workers").json()["workers"]) == 8 * 15
+
+
+def test_what_if_does_not_save_plan_or_exposure(client):
+    initial_log = client.get("/log").json()
+    response = client.post("/simulate", json={"zone": "ironing", "temp": 29, "hum": 60})
+    assert response.status_code == 200
+    assert response.json()["simulation_only"] is True
+    assert client.get("/log").json() == initial_log
+    with database.SessionLocal() as session:
+        assert session.query(database.WorkerExposure).count() == 0
+        assert session.query(database.Decision).count() == 0
