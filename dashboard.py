@@ -111,9 +111,12 @@ for entry in log_data[:10]:
 st.subheader("Fixed vs HeatShift")
 if metrics_data["available"]:
     st.dataframe(metrics_data["results"], use_container_width=True, hide_index=True)
-    st.caption("Simulation output; generated from current sample inputs, not measured factory results.")
+    st.caption(
+        "Simulated from Original sample and Cross-training scenario inputs; "
+        "line output is the minimum cumulative station output, not the sum across stations."
+    )
     if metrics_data.get("tradeoff"):
-        st.subheader("Simulated from sample inputs — throughput floor trade-off")
+        st.subheader("Simulated — Original sample vs Cross-training scenario throughput-floor trade-off")
         st.dataframe(metrics_data["tradeoff"], use_container_width=True, hide_index=True)
 else:
     st.info("No simulation metrics yet. Run `python simulator.py` to generate them.")

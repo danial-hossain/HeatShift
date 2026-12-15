@@ -1,0 +1,116 @@
+{
+  "sample_data": true,
+  "scenario": "Cross-training scenario; original sample workers plus two additional cross-trained workers",
+  "workers": [
+    {
+      "id": "worker_01",
+      "skills": {
+        "collar": 0.9,
+        "sleeve": 0.5,
+        "button": 0.4,
+        "ironing": 0.3,
+        "finishing": 0.6,
+        "packing": 0.7
+      }
+    },
+    {
+      "id": "worker_02",
+      "skills": {
+        "collar": 0.5,
+        "sleeve": 0.9,
+        "button": 0.6,
+        "ironing": 0.4,
+        "finishing": 0.5,
+        "packing": 0.6
+      }
+    },
+    {
+      "id": "worker_03",
+      "skills": {
+        "collar": 0.4,
+        "sleeve": 0.6,
+        "button": 0.9,
+        "ironing": 0.5,
+        "finishing": 0.7,
+        "packing": 0.5
+      }
+    },
+    {
+      "id": "worker_04",
+      "skills": {
+        "collar": 0.6,
+        "sleeve": 0.4,
+        "button": 0.5,
+        "ironing": 0.9,
+        "finishing": 0.6,
+        "packing": 0.4
+      }
+    },
+    {
+      "id": "worker_05",
+      "skills": {
+        "collar": 0.7,
+        "sleeve": 0.6,
+        "button": 0.4,
+        "ironing": 0.7,
+        "finishing": 0.9,
+        "packing": 0.6
+      }
+    },
+    {
+      "id": "worker_06",
+      "skills": {
+        "collar": 0.4,
+        "sleeve": 0.7,
+        "button": 0.6,
+        "ironing": 0.5,
+        "finishing": 0.5,
+        "packing": 0.9
+      }
+    },
+    {
+      "id": "worker_07",
+      "skills": {
+        "collar": 0.6,
+        "sleeve": 0.5,
+        "button": 0.7,
+        "ironing": 0.6,
+        "finishing": 0.7,
+        "packing": 0.6
+      }
+    },
+    {
+      "id": "worker_08",
+      "skills": {
+        "collar": 0.5,
+        "sleeve": 0.6,
+        "button": 0.5,
+        "ironing": 0.6,
+        "finishing": 0.6,
+        "packing": 0.7
+      }
+    },
+    {
+      "id": "cross_trained_09",
+      "skills": {
+        "collar": 0.3,
+        "sleeve": 0.35,
+        "button": 0.3,
+        "ironing": 0.75,
+        "finishing": 0.4,
+        "packing": 0.35
+      }
+    },
+    {
+      "id": "cross_trained_10",
+      "skills": {
+        "collar": 0.3,
+        "sleeve": 0.35,
+        "button": 0.3,
+        "ironing": 0.75,
+        "finishing": 0.4,
+        "packing": 0.35
+      }
+    }
+  ]
+}

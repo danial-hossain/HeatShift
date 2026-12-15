@@ -14,7 +14,7 @@ from typing import Any, Literal
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 import database
@@ -43,7 +43,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="HeatShift API", version="1.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[settings.FRONTEND_URL],
+    allow_origins=settings.CORS_ORIGINS,
     allow_credentials=False,
     allow_methods=["GET", "POST"],
     allow_headers=["Content-Type", "X-Admin-Key"],
@@ -259,8 +259,16 @@ def _serialize_decision(record: database.Decision) -> dict[str, Any]:
 
 
 @app.get("/health")
-def health() -> dict[str, str]:
-    return {"status": "ok"}
+def health(session: Session = Depends(get_db)) -> dict[str, Any]:
+    session.execute(text("SELECT 1"))
+    reading = _latest_reading(session, "ironing")
+    last_seen = _aware(reading.recorded_at).isoformat() if reading else None
+    return {
+        "status": "ok",
+        "database": database.engine.dialect.name,
+        "mqtt_connected": _mqtt_connected(),
+        "last_reading_time": last_seen,
+    }
 
 
 @app.get("/zones")
@@ -306,13 +314,47 @@ def status(session: Session = Depends(get_db)) -> dict[str, Any]:
         "sensor": {
             "zone": "ironing",
             "online": sensor["online"],
+            "mqtt_connected": _mqtt_connected(),
             "stale": sensor["stale"],
             "last_seen": sensor["last_seen"],
             "topic": settings.MQTT_TOPIC,
         },
         "zones": zones_payload,
-        "database": "postgres" if settings.DATABASE_URL else "sqlite",
+        "database": database.engine.dialect.name,
     }
+
+
+@app.get("/demo/ironing")
+def demo_ironing() -> dict[str, Any]:
+    temperature = (
+        settings.FAKE_SENSOR_BASE_TEMPERATURE_C
+        + settings.FAKE_SENSOR_TEMPERATURE_AMPLITUDE_C
+        * math.sin(database.utc_now().timestamp() / settings.FAKE_SENSOR_PERIOD_SECONDS)
+    )
+    humidity = settings.SIMULATED_RELATIVE_HUMIDITY_PERCENT
+    wbgt = heat_model.approx_wbgt(temperature, humidity)
+    station_rows, _ = _stations_workers()
+    station_statuses = [
+        heat_model.zone_status(wbgt, station["intensity"])
+        for station in station_rows
+        if station["zone"] == "ironing"
+    ]
+    return {
+        "zone": "ironing",
+        "temp_c": round(temperature, 2),
+        "humidity_percent": humidity,
+        "wbgt_c": round(wbgt, 2),
+        "status": "red" if "red" in station_statuses else "yellow" if "yellow" in station_statuses else "green",
+        "source": "SIMULATED demo",
+        "simulated": True,
+    }
+
+
+def _mqtt_connected() -> bool:
+    if not settings.ENABLE_MQTT:
+        return False
+    import mqtt_listener
+    return mqtt_listener.is_connected()
 
 
 @app.post("/plan", dependencies=[Depends(require_admin)])
@@ -526,6 +568,7 @@ def log(
 def metrics() -> dict[str, Any]:
     path = Path(__file__).resolve().parent / "results" / "results.csv"
     tradeoff_path = Path(__file__).resolve().parent / "results" / "tradeoff.csv"
+    sensitivity_path = Path(__file__).resolve().parent / "results" / "sensitivity.csv"
     if not path.exists():
         results = []
     else:
@@ -536,10 +579,16 @@ def metrics() -> dict[str, Any]:
     else:
         with tradeoff_path.open(newline="", encoding="utf-8") as file:
             tradeoff = list(csv.DictReader(file))
+    if not sensitivity_path.exists():
+        sensitivity = []
+    else:
+        with sensitivity_path.open(newline="", encoding="utf-8") as file:
+            sensitivity = list(csv.DictReader(file))
     return {
         "available": bool(results),
         "simulated": True,
-        "label": "Simulated from sample inputs",
+        "label": "Simulated from sample inputs; work/rest limits are placeholders",
         "results": results,
         "tradeoff": tradeoff,
+        "sensitivity": sensitivity,
     }

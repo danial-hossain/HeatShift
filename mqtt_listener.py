@@ -15,7 +15,7 @@ import heat_model
 import settings
 
 logger = logging.getLogger(__name__)
-TOPIC = "heatshift-aust-danial/line3/ironing"
+TOPIC = settings.MQTT_TOPIC
 _client: mqtt.Client | None = None
 _client_lock = threading.Lock()
 
@@ -23,7 +23,7 @@ _client_lock = threading.Lock()
 def on_connect(client, userdata, flags, reason_code, properties=None):
     logger.info("MQTT connected: %s", reason_code)
     if reason_code == 0:
-        client.subscribe(TOPIC)
+        client.subscribe(settings.MQTT_TOPIC)
 
 
 def on_message(client, userdata, msg):
@@ -82,10 +82,15 @@ def start_listener() -> mqtt.Client:
         client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
         client.on_connect = on_connect
         client.on_message = on_message
-        client.connect_async(settings.MQTT_BROKER, settings.MQTT_PORT, keepalive=60)
+        client.connect_async(settings.MQTT_HOST, settings.MQTT_PORT, keepalive=60)
         client.loop_start()
         _client = client
         return client
+
+
+def is_connected() -> bool:
+    with _client_lock:
+        return _client is not None and _client.is_connected()
 
 
 def stop_listener() -> None:

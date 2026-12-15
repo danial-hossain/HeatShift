@@ -16,6 +16,14 @@ services:
         sync: false
       - key: FRONTEND_URL
         value: https://heatshift-ui.onrender.com
+      - key: MQTT_HOST
+        value: broker.hivemq.com
+      - key: MQTT_PORT
+        value: "1883"
+      - key: MQTT_TOPIC
+        sync: false
+      - key: SENSOR_STALE_SECONDS
+        value: "60"
       - key: ENABLE_MQTT
         value: "true"
   - type: web

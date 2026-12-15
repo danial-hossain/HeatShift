@@ -1,5 +1,6 @@
 import pytest
 from fastapi.testclient import TestClient
+from datetime import timedelta
 
 import database
 import settings
@@ -89,3 +90,47 @@ def test_what_if_does_not_save_plan_or_exposure(client):
     with database.SessionLocal() as session:
         assert session.query(database.WorkerExposure).count() == 0
         assert session.query(database.Decision).count() == 0
+
+
+def test_stale_sensor_is_offline_and_plan_stops_ironing(client):
+    with database.SessionLocal() as session:
+        session.add(database.SensorReading(
+            zone="ironing",
+            temp_c=29,
+            humidity_percent=60,
+            wbgt_c=28,
+            source="mqtt",
+            recorded_at=database.utc_now() - timedelta(seconds=settings.SENSOR_STALE_SECONDS + 1),
+        ))
+        session.commit()
+
+    status = client.get("/status").json()
+    assert status["sensor"]["online"] is False
+    assert status["sensor"]["stale"] is True
+    assert status["sensor"]["last_seen"] is not None
+
+    plan = _propose(client)
+    assert any(item["station_id"] == "ironing" for item in plan["stopped_stations"])
+
+
+def test_health_reports_database_mqtt_and_last_reading(client):
+    health = client.get("/health")
+    assert health.status_code == 200
+    assert health.json() == {
+        "status": "ok",
+        "database": "sqlite",
+        "mqtt_connected": False,
+        "last_reading_time": None,
+    }
+
+
+def test_demo_sensor_is_labeled_and_does_not_save_readings(client):
+    response = client.get("/demo/ironing")
+    assert response.status_code == 200
+    reading = response.json()
+    assert reading["simulated"] is True
+    assert reading["source"] == "SIMULATED demo"
+    assert reading["zone"] == "ironing"
+    with database.SessionLocal() as session:
+        assert session.query(database.SensorReading).count() == 0
+        assert session.query(database.WorkerExposure).count() == 0

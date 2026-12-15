@@ -16,9 +16,12 @@ import settings
 DATA_DIR = Path(__file__).resolve().parent / "data"
 
 
-def load_inputs() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def load_inputs(
+    workers_path: str | Path | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     stations_data = json.loads((DATA_DIR / "stations.json").read_text(encoding="utf-8"))
-    workers_data = json.loads((DATA_DIR / "workers.json").read_text(encoding="utf-8"))
+    worker_file = Path(workers_path) if workers_path else DATA_DIR / "workers.json"
+    workers_data = json.loads(worker_file.read_text(encoding="utf-8"))
     return stations_data["stations"], workers_data["workers"]
 
 
@@ -188,9 +191,15 @@ def optimize_plan(
     previous_assignments: dict[str, str] | None = None,
     time_limit_seconds: float | None = None,
     min_throughput_ratio: float | None = None,
+    stations: list[dict[str, Any]] | None = None,
+    workers: list[dict[str, Any]] | None = None,
+    max_restricted_heat_worker_minutes: int | None = None,
 ) -> dict[str, Any]:
     """Optimize a two-hour plan; `previous_loads` is chronological and up to three slots per worker."""
-    stations, workers = load_inputs()
+    if stations is None or workers is None:
+        loaded_stations, loaded_workers = load_inputs()
+        stations = stations or loaded_stations
+        workers = workers or loaded_workers
     previous_loads = previous_loads or {}
     previous_empty_slots = previous_empty_slots or {}
     throughput_ratio = (
@@ -200,6 +209,11 @@ def optimize_plan(
     )
     if not 0 <= throughput_ratio <= 1:
         raise ValueError("min_throughput_ratio must be between 0 and 1.")
+    if (
+        max_restricted_heat_worker_minutes is not None
+        and max_restricted_heat_worker_minutes < 0
+    ):
+        raise ValueError("max_restricted_heat_worker_minutes must be nonnegative.")
     wbgt_values = {str(zone): float(value) for zone, value in zone_wbgt.items()}
     for station in stations:
         if station["zone"] not in wbgt_values:
@@ -221,14 +235,17 @@ def optimize_plan(
         station["id"]: (
             float(station["rate"])
             * float(workers_by_id[baseline_worker_by_station[station["id"]]]["skills"].get(station["id"], 0))
-            if fractions[station["id"]] > 0
-            and station["id"] in baseline_worker_by_station
+            if station["id"] in baseline_worker_by_station
             else 0.0
         )
         for station in stations
     }
+    baseline_stations = [
+        station for station in stations
+        if baseline_rate_by_station[station["id"]] > 0
+    ]
     baseline_bottleneck_station = min(
-        active_stations,
+        baseline_stations,
         key=lambda station: baseline_rate_by_station[station["id"]],
         default=None,
     )
@@ -294,7 +311,32 @@ def optimize_plan(
             if vars_for_worker:
                 model.Add(sum(vars_for_worker) <= 1)
 
+    if max_restricted_heat_worker_minutes is not None:
+        restricted_assignments = [
+                variable
+                for (worker_id, station_id, slot), variable in x.items()
+                if fractions[station_id] < settings.UNSAFE_WORK_FRACTION_THRESHOLD
+        ]
+        model.Add(
+                sum(restricted_assignments)
+                <= max_restricted_heat_worker_minutes // settings.SLOT_MINUTES
+        )
+
     station_outputs = {}
+    maximum_line_output = min(
+        (
+            max(
+                (
+                    output_coeff.get((worker["id"], station["id"]), 0)
+                    for worker in workers
+                ),
+                default=0,
+            ) * settings.HORIZON_SLOTS
+            for station in stations
+        ),
+        default=0,
+    )
+    line_output = model.NewIntVar(0, maximum_line_output, "line_output")
     bottleneck_slot_unstaffed = []
     max_station_output = sum(
         max((output_coeff.get((worker["id"], station["id"]), 0) for worker in workers), default=0)
@@ -314,6 +356,9 @@ def optimize_plan(
         station_outputs[station_id] = output
         model.Add(min_output <= output)
 
+    for station in stations:
+        model.Add(line_output <= station_outputs.get(station["id"], 0))
+
     if baseline_bottleneck_station is not None:
         bottleneck_id = baseline_bottleneck_station["id"]
         for slot in range(settings.HORIZON_SLOTS):
@@ -329,7 +374,7 @@ def optimize_plan(
     floor_shortfall = model.NewIntVar(
         0, required_output_units, "throughput_floor_shortfall"
     )
-    model.Add(min_output + floor_shortfall >= required_output_units)
+    model.Add(line_output + floor_shortfall >= required_output_units)
 
     total_output_terms = [
         output_coeff[(worker["id"], station["id"])] * x[(worker["id"], station["id"], slot)]
@@ -432,6 +477,7 @@ def optimize_plan(
     )
     solver.parameters.num_search_workers = settings.CP_NUM_SEARCH_WORKERS
     solver.parameters.random_seed = settings.CP_RANDOM_SEED
+    solver.parameters.max_deterministic_time = settings.CP_DETERMINISTIC_TIME_LIMIT
     status = solver.Solve(model)
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         plan = _fallback_plan(
@@ -448,7 +494,18 @@ def optimize_plan(
             "required_rate_pieces_per_hour": required_bottleneck_rate,
             "actual_rate_pieces_per_hour": 0.0,
             "met": required_bottleneck_rate == 0,
+            "limiting_station": (
+                baseline_bottleneck_station["id"] if baseline_bottleneck_station else None
+            ),
             "binding_constraint": "solver fallback",
+            "reason": f"CP-SAT returned {solver.StatusName(status)}.",
+        }
+        plan["station_skill_counts"] = {
+            station["id"]: sum(
+                float(worker["skills"].get(station["id"], 0)) > 0
+                for worker in workers
+            )
+            for station in stations
         }
         plan["bottleneck_unstaffed_slots"] = (
             list(range(settings.HORIZON_SLOTS))
@@ -456,6 +513,9 @@ def optimize_plan(
             else []
         )
         plan["unsafe_worker_minutes"] = 0
+        plan["restricted_heat_worker_minutes_budget"] = (
+            max_restricted_heat_worker_minutes
+        )
         plan["unsafe_work_reason"] = (
             "No new work was assigned in the all-rest fallback; the fallback adds no exposure."
         )
@@ -568,13 +628,21 @@ def optimize_plan(
     min_output_pieces = (
         min(output_pieces.values(), default=0.0)
     )
-    actual_bottleneck_rate = min_output_pieces / (
+    all_station_output_values = {
+        station["id"]: output_pieces.get(station["id"], 0.0)
+        for station in stations
+    }
+    actual_line_output_pieces = min(
+        all_station_output_values.values(),
+        default=0.0,
+    )
+    actual_bottleneck_rate = actual_line_output_pieces / (
         settings.SLOT_HOURS * settings.HORIZON_SLOTS
     )
     floor_met = actual_bottleneck_rate + 1e-9 >= required_bottleneck_rate
     bottleneck_station_id = (
-        min(output_pieces, key=output_pieces.get)
-        if output_pieces
+        min(all_station_output_values, key=all_station_output_values.get)
+        if all_station_output_values
         else None
     )
     unstaffed_slots = [
@@ -590,6 +658,8 @@ def optimize_plan(
         if assignment["work_fraction"] < settings.UNSAFE_WORK_FRACTION_THRESHOLD
     )
     why = [item["why"] for item in changes]
+    floor_binding_constraint = None
+    floor_binding_reason = None
     if not floor_met:
         bottleneck_station = next(
             (station for station in stations if station["id"] == bottleneck_station_id),
@@ -600,9 +670,18 @@ def optimize_plan(
             if bottleneck_station
             and float(worker["skills"].get(bottleneck_station["id"], 0)) > 0
         ]
-        if not skilled_workers:
+        if fractions.get(bottleneck_station_id, 0) <= 0:
+            floor_binding_constraint = "station stopped (zero work fraction)"
+            limiting_reason = (
+                f"{bottleneck_station_id} is stopped because its work fraction is 0; "
+                "the serial line cannot meet its finished-garment floor while that "
+                "station is closed."
+            )
+        elif not skilled_workers:
+            floor_binding_constraint = "no skilled workers"
             limiting_reason = f"No workers have nonzero skill at {bottleneck_station_id}."
         else:
+            floor_binding_constraint = "rolling heat-safe staffing capacity"
             zone = bottleneck_station["zone"]
             fraction = fractions[bottleneck_station["id"]]
             limiting_reason = (
@@ -610,6 +689,7 @@ def optimize_plan(
                 f"WBGT is {wbgt_values[zone]:.1f}°C and work fraction is {fraction:.2f}, "
                 "so the rolling heat limit bounds safe staffing."
             )
+        floor_binding_reason = limiting_reason
         why.append(
             f"Throughput floor binding at {bottleneck_station_id}: required "
             f"{required_bottleneck_rate:.2f} pcs/hour ({throughput_ratio:.0%} of the "
@@ -645,10 +725,22 @@ def optimize_plan(
             "required_rate_pieces_per_hour": required_bottleneck_rate,
             "actual_rate_pieces_per_hour": actual_bottleneck_rate,
             "met": floor_met,
-            "binding_constraint": None if floor_met else "heat-safe staffing capacity",
+            "limiting_station": bottleneck_station_id,
+            "binding_constraint": floor_binding_constraint,
+            "reason": floor_binding_reason,
+        },
+        "station_skill_counts": {
+            station["id"]: sum(
+                float(worker["skills"].get(station["id"], 0)) > 0
+                for worker in workers
+            )
+            for station in stations
         },
         "bottleneck_unstaffed_slots": unstaffed_slots,
         "unsafe_worker_minutes": unsafe_work_minutes,
+        "restricted_heat_worker_minutes_budget": (
+            max_restricted_heat_worker_minutes
+        ),
         "unsafe_work_reason": restricted_reason,
         "excess_exposure": excess_exposure,
         "buffer_excess": buffer_excess,
@@ -664,6 +756,227 @@ def optimize_plan(
         "changes": changes,
         "why": why,
         "objective": solver.ObjectiveValue(),
+    }
+
+
+def optimize_shift(
+    zone_wbgt_profile: list[dict[str, float]],
+    workers: list[dict[str, Any]],
+    stations: list[dict[str, Any]],
+    restricted_heat_worker_minutes: int,
+    time_limit_seconds: float | None = None,
+) -> dict[str, Any]:
+    """Optimize a full seeded shift under an explicit restricted-heat minute budget."""
+    if restricted_heat_worker_minutes < 0:
+        raise ValueError("restricted_heat_worker_minutes must be nonnegative.")
+    slot_count = len(zone_wbgt_profile)
+    if slot_count == 0:
+        raise ValueError("zone_wbgt_profile must contain at least one slot.")
+
+    fractions = {
+        (slot, station["id"]): heat_model.work_fraction(
+            float(zone_wbgt_profile[slot][station["zone"]]), station["intensity"]
+        )
+        for slot in range(slot_count)
+        for station in stations
+    }
+    x: dict[tuple[str, str, int], cp_model.IntVar] = {}
+    output_coeff: dict[tuple[str, str], int] = {}
+    load_coeff: dict[tuple[str, str, int], int] = {}
+    skill: dict[tuple[str, str], float] = {}
+    model = cp_model.CpModel()
+    for worker in workers:
+        for station in stations:
+            worker_id, station_id = worker["id"], station["id"]
+            skill_value = float(worker["skills"].get(station_id, 0))
+            skill[(worker_id, station_id)] = skill_value
+            if skill_value <= 0:
+                continue
+            output_coeff[(worker_id, station_id)] = _output_units(
+                float(station["rate"]), skill_value
+            )
+            for slot in range(slot_count):
+                fraction = fractions[(slot, station_id)]
+                if fraction <= 0:
+                    continue
+                variable = model.NewBoolVar(f"x_{worker_id}_{station_id}_{slot}")
+                x[(worker_id, station_id, slot)] = variable
+                load_coeff[(worker_id, station_id, slot)] = _load_units(fraction)
+
+    for station in stations:
+        station_id = station["id"]
+        for slot in range(slot_count):
+            assigned = [
+                x[(worker["id"], station_id, slot)]
+                for worker in workers
+                if (worker["id"], station_id, slot) in x
+            ]
+            if assigned:
+                model.Add(sum(assigned) <= 1)
+    for worker in workers:
+        worker_id = worker["id"]
+        for slot in range(slot_count):
+            assigned = [
+                x[(worker_id, station["id"], slot)]
+                for station in stations
+                if (worker_id, station["id"], slot) in x
+            ]
+            if assigned:
+                model.Add(sum(assigned) <= 1)
+
+    heat_limit_units = int(settings.HEAT_LIMIT_LOAD * settings.HEAT_LOAD_SCALE)
+    for worker in workers:
+        worker_id = worker["id"]
+        for end_slot in range(slot_count):
+            start_slot = max(0, end_slot - settings.HEAT_WINDOW_SLOTS + 1)
+            load_terms = [
+                load_coeff[(worker_id, station["id"], slot)]
+                * x[(worker_id, station["id"], slot)]
+                for station in stations
+                for slot in range(start_slot, end_slot + 1)
+                if (worker_id, station["id"], slot) in x
+            ]
+            if load_terms:
+                model.Add(sum(load_terms) <= heat_limit_units)
+
+    restricted_terms = [
+        variable
+        for (worker_id, station_id, slot), variable in x.items()
+        if fractions[(slot, station_id)]
+        < settings.UNSAFE_WORK_FRACTION_THRESHOLD
+    ]
+    restricted_slot_budget = restricted_heat_worker_minutes // settings.SLOT_MINUTES
+    if restricted_terms:
+        model.Add(sum(restricted_terms) <= restricted_slot_budget)
+
+    station_outputs = {}
+    maximum_station_outputs = {}
+    for station in stations:
+        station_id = station["id"]
+        terms = [
+            output_coeff[(worker["id"], station_id)] * x[(worker["id"], station_id, slot)]
+            for worker in workers
+            for slot in range(slot_count)
+            if (worker["id"], station_id, slot) in x
+        ]
+        station_outputs[station_id] = sum(terms) if terms else 0
+        maximum_station_outputs[station_id] = max(
+            (output_coeff.get((worker["id"], station_id), 0) for worker in workers),
+            default=0,
+        ) * slot_count
+
+    max_line_output = min(maximum_station_outputs.values(), default=0)
+    line_output = model.NewIntVar(0, max_line_output, "line_output")
+    for output in station_outputs.values():
+        model.Add(line_output <= output)
+    total_output = sum(station_outputs.values())
+    max_total_output = sum(maximum_station_outputs.values())
+
+    wip_slacks = []
+    for station in stations:
+        station_id = station["id"]
+        for block_start in range(0, slot_count, settings.HORIZON_SLOTS):
+            block_end = min(block_start + settings.HORIZON_SLOTS, slot_count)
+            block_length = block_end - block_start
+            staffed = sum(
+                x[(worker["id"], station_id, slot)]
+                for worker in workers
+                for slot in range(block_start, block_end)
+                if (worker["id"], station_id, slot) in x
+            )
+            slack = model.NewIntVar(
+                0, block_length, f"wip_slack_{station_id}_{block_start}"
+            )
+            model.Add(
+                block_length - staffed <= settings.WIP_EMPTY_ALLOWANCE + slack
+            )
+            wip_slacks.append(slack)
+
+    max_wip_slack = len(wip_slacks) * slot_count
+    tie_break_multiplier = max_total_output + max_wip_slack + 1
+    model.Maximize(
+        line_output * tie_break_multiplier
+        + total_output
+        - sum(wip_slacks)
+    )
+    solver = cp_model.CpSolver()
+    solver.parameters.max_time_in_seconds = (
+        time_limit_seconds or settings.SOLVER_TIME_LIMIT_SECONDS
+    )
+    solver.parameters.num_search_workers = settings.CP_NUM_SEARCH_WORKERS
+    solver.parameters.random_seed = settings.CP_RANDOM_SEED
+    solver.parameters.max_deterministic_time = settings.CP_DETERMINISTIC_TIME_LIMIT
+    status = solver.Solve(model)
+    if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+        return {
+            "solver_status": "fallback",
+            "slots": [{"assignments": [], "rest": [worker["id"] for worker in workers]}
+                      for _ in range(slot_count)],
+            "station_output": {station["id"]: 0.0 for station in stations},
+            "line_output_pieces": 0.0,
+            "bottleneck_pieces_per_hour": 0.0,
+            "restricted_heat_worker_minutes": 0,
+            "restricted_heat_worker_minutes_budget": restricted_heat_worker_minutes,
+            "reason": f"CP-SAT returned {solver.StatusName(status)}; all workers rested.",
+        }
+
+    slots = []
+    station_output_values = {station["id"]: 0.0 for station in stations}
+    restricted_minutes = 0
+    for slot in range(slot_count):
+        assignments = []
+        assigned_workers = set()
+        for station in stations:
+            station_id = station["id"]
+            fraction = fractions[(slot, station_id)]
+            for worker in workers:
+                key = (worker["id"], station_id, slot)
+                if key not in x or not solver.Value(x[key]):
+                    continue
+                worker_id = worker["id"]
+                assigned_workers.add(worker_id)
+                pieces = (
+                    float(station["rate"])
+                    * skill[(worker_id, station_id)]
+                    * settings.SLOT_HOURS
+                )
+                station_output_values[station_id] += pieces
+                if fraction < settings.UNSAFE_WORK_FRACTION_THRESHOLD:
+                    restricted_minutes += settings.SLOT_MINUTES
+                assignments.append({
+                    "worker_id": worker_id,
+                    "station_id": station_id,
+                    "skill": skill[(worker_id, station_id)],
+                    "wbgt_c": float(zone_wbgt_profile[slot][station["zone"]]),
+                    "work_fraction": fraction,
+                    "load": 1 / fraction,
+                    "output_pieces": pieces,
+                })
+        slots.append({
+            "slot": slot,
+            "assignments": assignments,
+            "rest": [worker["id"] for worker in workers if worker["id"] not in assigned_workers],
+        })
+
+    line_output_pieces = min(station_output_values.values(), default=0.0)
+    shift_hours = slot_count * settings.SLOT_HOURS
+    return {
+        "solver_status": solver.StatusName(status).lower(),
+        "slots": slots,
+        "station_output": {
+            station_id: round(value, 6)
+            for station_id, value in station_output_values.items()
+        },
+        "line_output_pieces": round(line_output_pieces, 6),
+        "bottleneck_pieces_per_hour": round(
+            line_output_pieces / shift_hours if shift_hours else 0.0, 6
+        ),
+        "restricted_heat_worker_minutes": restricted_minutes,
+        "restricted_heat_worker_minutes_budget": restricted_heat_worker_minutes,
+        "reason": (
+            "Maximized bottleneck line output under the table-rest baseline's "
+            "restricted-heat worker-minute budget and the rolling heat-load cap."
+        ),
     }
 
 

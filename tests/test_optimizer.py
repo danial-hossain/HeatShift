@@ -57,6 +57,11 @@ def test_zero_work_fraction_stops_station_and_excludes_it_from_minimum():
     plan = optimizer.optimize_plan({"sewing": 24, "ironing": 35, "finishing": 24})
     assert any(station["station_id"] == "ironing" for station in plan["stopped_stations"])
     assert "ironing" not in plan["station_output"]
+    assert plan["throughput_floor"]["met"] is False
+    assert plan["throughput_floor"]["limiting_station"] == "ironing"
+    assert plan["throughput_floor"]["binding_constraint"] == "station stopped (zero work fraction)"
+    assert plan["throughput_floor"]["baseline_bottleneck_rate_pieces_per_hour"] == pytest.approx(25.2)
+    assert plan["throughput_floor"]["required_rate_pieces_per_hour"] == pytest.approx(22.68)
     assert all(
         item["station_id"] != "ironing"
         for slot in plan["slots"]
@@ -105,3 +110,33 @@ def test_solver_failure_returns_all_rest_safe_fallback(monkeypatch):
         item["max_window_load"] <= settings.HEAT_LIMIT_LOAD
         for item in plan["excess_exposure"].values()
     )
+
+
+def test_fixed_seed_and_deterministic_time_produce_repeatable_schedule():
+    zone_wbgt = {"sewing": 24, "ironing": 28, "finishing": 24}
+    first = optimizer.optimize_plan(zone_wbgt)
+    second = optimizer.optimize_plan(zone_wbgt)
+
+    def signature(plan):
+        return [
+            sorted((item["worker_id"], item["station_id"]) for item in slot["assignments"])
+            for slot in plan["slots"]
+        ]
+
+    assert first["solver_status"] == second["solver_status"]
+    assert signature(first) == signature(second)
+
+
+def test_plan_respects_shift_remaining_restricted_minute_budget():
+    stations, workers = optimizer.load_inputs()
+    plan = optimizer.optimize_plan(
+        {"sewing": 24.0, "ironing": 29.0, "finishing": 24.0},
+        min_throughput_ratio=0,
+        stations=stations,
+        workers=workers,
+        max_restricted_heat_worker_minutes=15,
+    )
+
+    assert plan["solver_status"] in {"optimal", "feasible"}
+    assert plan["unsafe_worker_minutes"] <= 15
+    assert plan["restricted_heat_worker_minutes_budget"] == 15

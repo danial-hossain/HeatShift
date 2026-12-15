@@ -79,7 +79,7 @@ function ZoneCards({ zones }) {
           <span className="muted">WBGT</span>
           <div className="zone-bottom">
             <span>{zone.temp_c == null ? "—" : `${Number(zone.temp_c).toFixed(1)}°C air`}</span>
-            <span>{zone.stale ? "STALE / OFFLINE" : zone.online === false ? "OFFLINE" : "CURRENT"}</span>
+            <span>{zone.simulated ? "SIMULATED" : zone.stale ? "STALE / OFFLINE" : zone.online === false ? "OFFLINE" : "CURRENT"}</span>
           </div>
         </article>
       ))}
@@ -153,11 +153,49 @@ function HomePage() {
 }
 
 function LiveFloorPage({ zones, zoneError, stations, plan, log }) {
+  const [demoMode, setDemoMode] = useState(false);
+  const [demoReading, setDemoReading] = useState(null);
+  const [demoError, setDemoError] = useState("");
+  const ironing = zones?.find((zone) => zone.zone === "ironing");
+  const demoAvailable = ironing && ironing.online !== true;
+  useEffect(() => {
+    if (!demoMode || !demoAvailable) return undefined;
+    let active = true;
+    const loadDemoReading = async () => {
+      try {
+        const reading = await api("/demo/ironing");
+        if (active) {
+          setDemoReading(reading);
+          setDemoError("");
+        }
+      } catch (issue) {
+        if (active) setDemoError(issue.message);
+      }
+    };
+    loadDemoReading();
+    const timer = window.setInterval(loadDemoReading, 2000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [demoMode, demoAvailable]);
+  const displayedZones = useMemo(() => {
+    if (!demoMode || !demoAvailable || !demoReading) return zones;
+    return zones.map((zone) => zone.zone === "ironing"
+      ? { ...zone, ...demoReading, online: null, stale: false }
+      : zone);
+  }, [demoMode, demoAvailable, demoReading, zones]);
   return (
     <>
       <PageTitle eyebrow="LIVE FLOOR" title="Heat across the line" note="Ironing telemetry is live only when its sensor is online." />
       <ErrorNotice error={zoneError} />
-      <ZoneCards zones={zones} />
+      {demoMode && <ErrorNotice error={demoError} />}
+      {demoAvailable && <section className="panel demo-controls">
+        <label><input type="checkbox" checked={demoMode} onChange={(event) => setDemoMode(event.target.checked)} /> Demo mode (ironing)</label>
+        <span className="muted">Uses a simulated fake-sensor-style temperature curve; does not change planning inputs or save readings.</span>
+      </section>}
+      {demoMode && demoAvailable && <div className="notice warning">SIMULATED — demo values only; live sensor is offline.</div>}
+      <ZoneCards zones={displayedZones} />
       <FloorDiagram stations={stations} plan={plan || log?.[0]?.plan} />
     </>
   );
@@ -338,37 +376,60 @@ function ImpactPage({ data, error }) {
   const strategyLabels = {
     fixed_no_rest: "Fixed best-skill · no rest",
     fixed_table_rest: "Fixed best-skill · table rest",
-    heatshift: "HeatShift",
+    heatshift_floor: "HeatShift · throughput floor",
+    heatshift_safety_matched: "Perfect foresight (upper bound)",
+    heatshift_safety_matched_rolling: "Rolling, real-time",
   };
+  const headlineRows = (data?.results || []).filter((row) =>
+    row.strategy === "fixed_table_rest" ||
+    row.strategy === "heatshift_safety_matched_rolling"
+  );
   const tradeoffFields = [
+    ["dataset", "Dataset"],
     ["minimum_throughput_ratio", "Throughput floor"],
+    ["throughput_floor_met_replans", "Replans meeting floor"],
     ["unsafe_worker_minutes", "Restricted-heat work minutes"],
-    ["bottleneck_pieces_per_hour", "Bottleneck pieces/hour"],
-    ["total_pieces", "Total pieces"],
+    ["line_output_pieces", "Line output (finished garments)"],
+    ["bottleneck_pieces_per_hour", "Line output pieces/hour"],
+    ["optimizer_optimal_plans", "Optimal replans"],
+    ["optimizer_feasible_plans", "Feasible replans"],
   ];
   return (
     <>
-      <PageTitle eyebrow="IMPACT" title="Output and heat, side by side" note="Simulated from sample inputs—not measured factory performance." />
+      <PageTitle eyebrow="IMPACT" title="Rolling safety-matched comparison" note="Simulated from sample inputs; work/rest limits are placeholders" />
       <ErrorNotice error={error} />
       {!data?.available ? <EmptyState>Simulation results are not available. Run <code>python simulator.py</code> to generate results/results.csv.</EmptyState> : (
         <>
-          <div className="notice warning">SIMULATED FROM SAMPLE INPUTS</div>
-          <div className="metric-grid">{data.results.map((row) => <article className="metric-card" key={row.strategy}>
-            <span className="eyebrow">{strategyLabels[row.strategy] || row.strategy}</span>
-            <strong>{Number(row.unsafe_worker_minutes).toFixed(1)}</strong><span>restricted-heat work minutes*</span>
-            <strong>{Number(row.bottleneck_pieces_per_hour).toFixed(1)}</strong><span>bottleneck pieces/hour</span>
+          <div className="notice warning">SIMULATED — ORIGINAL SAMPLE AND CROSS-TRAINING SCENARIO</div>
+          <div className="metric-grid">{headlineRows.map((row) => <article className="metric-card" key={`${row.dataset}-${row.strategy}`}>
+            <span className="eyebrow">{row.dataset} · {strategyLabels[row.strategy] || row.strategy}</span>
+            <strong>{Number(row.line_output_pieces).toFixed(2)}</strong><span>line output garments</span>
+            <strong>{Number(row.unsafe_worker_minutes).toFixed(1)}</strong><span>restricted-heat worker-minutes*</span>
           </article>)}</div>
           <p className="muted">* These are minutes worked at stations whose placeholder work fraction is below 1.0. They measure restricted-heat exposure time and do not by themselves mean the rolling load cap was exceeded.</p>
-          <div className="table-scroll"><table><thead><tr>{Object.keys(data.results[0] || {}).map((key) => <th key={key}>{key.replaceAll("_", " ")}</th>)}</tr></thead>
-            <tbody>{data.results.map((row) => <tr key={row.strategy}>{Object.entries(row).map(([key, value]) => <td key={key}>{String(key === "strategy" ? strategyLabels[value] || value : value)}</td>)}</tr>)}</tbody></table></div>
+          <p className="muted">Line output is the minimum cumulative output across serial stations, assuming zero opening WIP. WIP shifts timing; it cannot increase completed garments beyond the bottleneck station.</p>
+          <div className="table-scroll"><table><thead><tr><th>Dataset</th><th>Strategy</th><th>Restricted-heat worker-min</th><th>Line output garments</th><th>Line output pieces/hour</th><th>Solver optimal</th><th>Solver feasible</th></tr></thead>
+            <tbody>{data.results.map((row) => <tr key={`${row.dataset}-${row.strategy}`}><td>{row.dataset}</td><td>{strategyLabels[row.strategy] || row.strategy}</td><td>{row.unsafe_worker_minutes}</td><td>{row.line_output_pieces}</td><td>{row.bottleneck_pieces_per_hour}</td><td>{row.optimizer_optimal_plans}</td><td>{row.optimizer_feasible_plans}</td></tr>)}</tbody></table></div>
+          {data.sensitivity?.length > 0 && <section className="panel">
+            <h2>Table-rest sensitivity</h2>
+            <p className="muted">Each rolling HeatShift row receives the same restricted-minute budget as its table-rest counterpart.</p>
+            <div className="table-scroll"><table>
+              <thead><tr><th>Dataset</th><th>Table-rest limit</th><th>Strategy</th><th>Safety budget (worker-min)</th><th>Restricted (worker-min)</th><th>Line output garments</th><th>Optimal/feasible</th></tr></thead>
+              <tbody>{data.sensitivity.map((row, index) => <tr key={`${row.dataset}-${row.table_rest_strictness}-${row.strategy}-${index}`}>
+                <td>{row.dataset}</td><td>{row.table_rest_strictness}</td><td>{row.strategy === "fixed_table_rest" ? "Table rest" : "Rolling, real-time"}</td>
+                <td>{row.safety_budget_worker_minutes || row.unsafe_worker_minutes}</td><td>{Number(row.unsafe_worker_minutes).toFixed(0)}</td>
+                <td>{Number(row.line_output_pieces).toFixed(2)}</td><td>{row.optimizer_optimal_plans}/{row.optimizer_feasible_plans}</td>
+              </tr>)}</tbody>
+            </table></div>
+          </section>}
           {data.tradeoff?.length > 0 && <>
             <section className="panel">
               <h2>Throughput-floor trade-off</h2>
               <p className="muted">Simulated from sample inputs. Each row reruns HeatShift on the same seeded temperature profile.</p>
               <div className="table-scroll"><table>
                 <thead><tr>{tradeoffFields.map(([, title]) => <th key={title}>{title}</th>)}</tr></thead>
-                <tbody>{data.tradeoff.map((row) => <tr key={row.minimum_throughput_ratio}>
-                  {tradeoffFields.map(([key]) => <td key={key}>{key === "minimum_throughput_ratio" ? `${(Number(row[key]) * 100).toFixed(0)}%` : Number(row[key]).toFixed(2)}</td>)}
+                <tbody>{data.tradeoff.map((row) => <tr key={`${row.dataset}-${row.minimum_throughput_ratio}`}>
+                  {tradeoffFields.map(([key]) => <td key={key}>{key === "dataset" ? row[key] : key === "minimum_throughput_ratio" ? `${(Number(row[key]) * 100).toFixed(0)}%` : key === "throughput_floor_met_replans" || key === "optimizer_optimal_plans" || key === "optimizer_feasible_plans" ? String(row[key]) : Number(row[key]).toFixed(2)}</td>)}
                 </tr>)}</tbody>
               </table></div>
             </section>
@@ -436,7 +497,7 @@ function SystemPage({ status, error, zones }) {
         <h2>Sensor status</h2>
         {!status ? <EmptyState>System status is not available from the API.</EmptyState> : <>
           <p><span className={`pill ${status.sensor.online ? "good" : "bad"}`}>{status.sensor.online ? "ONLINE" : "OFFLINE / STALE"}</span> Ironing DHT22 · {status.sensor.last_seen ? new Date(status.sensor.last_seen).toLocaleString() : "No reading received"}</p>
-          <p className="muted">Expected MQTT topic: <code>{status.sensor.topic}</code>. Staleness threshold: 30 seconds.</p>
+          <p className="muted">Expected MQTT topic: <code>{status.sensor.topic}</code>. Staleness threshold: 60 seconds.</p>
           <p>Database: <strong>{status.database}</strong>. CORS is restricted to the configured frontend origin.</p>
         </>}
       </section>

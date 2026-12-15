@@ -11,7 +11,7 @@ import settings
 
 def main() -> None:
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
-    client.connect(settings.MQTT_BROKER, settings.MQTT_PORT, keepalive=60)
+    client.connect(settings.MQTT_HOST, settings.MQTT_PORT, keepalive=60)
     client.loop_start()
     rng = random.Random(settings.SIMULATION_SEED)
     started = time.monotonic()

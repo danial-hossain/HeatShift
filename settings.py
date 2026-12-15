@@ -60,19 +60,27 @@ UNSAFE_WORK_FRACTION_THRESHOLD = 1.0
 CP_RANDOM_SEED = 42
 # Assumption: use one CP-SAT worker for repeatable seeded demo runs.
 CP_NUM_SEARCH_WORKERS = 1
+# Assumption: use a deterministic CP-SAT search budget so wall-clock timing does not choose the incumbent.
+CP_DETERMINISTIC_TIME_LIMIT = 0.5
 # Assumption: compare these four minimum-throughput floors in the seeded trade-off study.
 SIMULATION_THROUGHPUT_RATIOS = (1.00, 0.95, 0.90, 0.85)
 
-# Assumption: recorded ironing readings are stale after 30 seconds; sampling is rate-limited to 10 seconds.
-SENSOR_STALE_SECONDS = 30
+# Assumption: readings older than one minute are offline; sampling is rate-limited to 10 seconds.
+SENSOR_STALE_SECONDS = int(os.getenv("SENSOR_STALE_SECONDS", "60"))
 SENSOR_SAVE_INTERVAL_SECONDS = 10
-MQTT_BROKER = os.getenv("MQTT_BROKER", "broker.hivemq.com")
+MQTT_HOST = os.getenv("MQTT_HOST", os.getenv("MQTT_BROKER", "broker.hivemq.com"))
 MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
-MQTT_TOPIC = "heatshift-aust-danial/line3/ironing"
+MQTT_TOPIC = os.getenv("MQTT_TOPIC", "heatshift-aust-danial/line3/ironing")
 ENABLE_MQTT = os.getenv("ENABLE_MQTT", "true").lower() == "true"
 
-# Assumption: local API access is limited to the Vite dev origin; deployment sets this to its static-site origin.
+# Assumption: CORS permits the deployed UI origin and standard local Vite development origins.
 FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:5173")
+CORS_ORIGINS = list(dict.fromkeys([
+    FRONTEND_URL,
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:3000",
+]))
 ADMIN_KEY = os.getenv("ADMIN_KEY", "")
 DATABASE_URL = os.getenv("DATABASE_URL", "")
 API_URL = os.getenv("API_URL", "http://localhost:8000")
