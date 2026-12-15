@@ -6,8 +6,9 @@ import io
 import json
 import math
 import secrets
+import time as clock
 from contextlib import asynccontextmanager
-from datetime import datetime, time, timezone
+from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal
 
@@ -18,6 +19,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 import database
+import config
 import heat_model
 import optimizer
 import settings
@@ -205,6 +207,43 @@ def _previous_assignments(session: Session) -> dict[str, str] | None:
     }
 
 
+def _sync_first_slot_rationales(
+    plan: dict[str, Any],
+    workers: list[dict[str, Any]],
+    stations: list[dict[str, Any]],
+    previous_assignments: dict[str, str] | None,
+) -> None:
+    shown_assignments = {
+        item["worker_id"]: item["station_id"]
+        for item in plan["slots"][0]["assignments"]
+    }
+    previous = previous_assignments or optimizer.fixed_best_assignments(workers, stations)
+    changes = []
+    for worker in workers:
+        worker_id = worker["id"]
+        old_station = previous.get(worker_id)
+        new_station = shown_assignments.get(worker_id)
+        if old_station == new_station:
+            continue
+        assignment_text = f"assigned to {new_station}" if new_station else "resting"
+        changes.append({
+            "worker_id": worker_id,
+            "from_station": old_station,
+            "to_station": new_station,
+            "why": (
+                f"{worker_id}: {assignment_text}; changed from "
+                f"{old_station or 'rest'}."
+            ),
+        })
+    worker_prefixes = tuple(f"{worker['id']}:" for worker in workers)
+    other_reasons = [
+        reason for reason in plan.get("why", [])
+        if not reason.startswith(worker_prefixes)
+    ]
+    plan["changes"] = changes
+    plan["why"] = [change["why"] for change in changes] + other_reasons
+
+
 def _save_decision(session: Session, plan: dict[str, Any], status: str = "proposed",
                    reason: str | None = None) -> database.Decision:
     record = database.Decision(
@@ -278,18 +317,58 @@ def zones(session: Session = Depends(get_db)) -> list[dict[str, Any]]:
 
 @app.get("/workers")
 def workers(session: Session = Depends(get_db)) -> dict[str, Any]:
-    _, worker_rows = _stations_workers()
+    station_rows, worker_rows = _stations_workers()
+    station_by_id = {station["id"]: station for station in station_rows}
+    latest = session.scalar(
+        select(database.Decision)
+        .order_by(database.Decision.created_at.desc())
+        .limit(1)
+    )
+    latest_slot = (
+        json.loads(latest.plan_json).get("slots", [{}])[0]
+        if latest is not None
+        else {}
+    )
+    assignments = {
+        item["worker_id"]: item["station_id"]
+        for item in latest_slot.get("assignments", [])
+    }
+    resting = set(latest_slot.get("rest", []))
     today = database.utc_now().date()
     output = []
-    for worker in worker_rows:
+    for index, worker in enumerate(worker_rows, start=1):
         entries = session.scalars(
             select(database.WorkerExposure)
             .where(database.WorkerExposure.worker_id == worker["id"])
             .order_by(database.WorkerExposure.slot_at.desc())
         ).all()
         today_entries = [entry for entry in entries if _aware(entry.slot_at).date() == today]
+        current_load = sum(entry.load for entry in entries[:settings.HEAT_WINDOW_SLOTS])
+        restricted_minutes = sum(
+            settings.SLOT_MINUTES
+            for entry in today_entries
+            if entry.station_id in station_by_id
+            and entry.wbgt_c is not None
+            and heat_model.work_fraction(
+                entry.wbgt_c,
+                station_by_id[entry.station_id]["intensity"],
+            ) < 1.0
+        )
+        suffix = worker["id"].rsplit("_", 1)[-1]
+        display_number = suffix if suffix.isdigit() else f"{index:02d}"
+        current_station = assignments.get(worker["id"])
         output.append({
             **worker,
+            "display_name": f"Sample worker {display_number}",
+            "current_station": current_station,
+            "current_status": (
+                "working" if current_station
+                else "resting" if worker["id"] in resting
+                else "unknown"
+            ),
+            "current_heat_load": round(current_load, 3),
+            "heat_limit_load": settings.HEAT_LIMIT_LOAD,
+            "today_restricted_minutes": restricted_minutes,
             "today_exposure_load": round(sum(entry.load for entry in today_entries), 3),
             "today_rest_minutes": sum(
                 settings.SLOT_MINUTES for entry in today_entries if entry.station_id is None
@@ -297,13 +376,87 @@ def workers(session: Session = Depends(get_db)) -> dict[str, Any]:
             "today_work_slots": sum(entry.station_id is not None for entry in today_entries),
             "sample_data": True,
         })
-    return {"workers": output, "source": "sample skills; exposure from approved decisions"}
+    return {
+        "workers": output,
+        "source": "sample skills; exposure from approved decisions",
+        "display_name_label": "Sample workers",
+    }
 
 
 @app.get("/stations")
 def stations() -> dict[str, Any]:
     station_rows, _ = _stations_workers()
     return {"stations": station_rows, "sample_data": True, "rate_unit": "pieces_per_hour"}
+
+
+@app.get("/method")
+def method() -> dict[str, Any]:
+    example_temperature = 39.0
+    example_humidity = 40.0
+    return {
+        "wbgt": {
+            "formula": "WBGT = 0.7 × Stull wet-bulb estimate + 0.3 × air temperature",
+            "wet_bulb_method": "Stull (2011) approximation",
+            "weights": {"wet_bulb": config.W_NWB, "air_temperature": config.W_AIR},
+            "radiant_or_steam_adjustment": False,
+            "explanation": (
+                "The estimate uses temperature and relative humidity only. It does not "
+                "add a globe-temperature, radiant-heat, or steam adjustment. A WBGT value "
+                "of 40°C with no live ironing reading is the configured fail-safe unknown "
+                "reading, not a model result for 39°C air and 40% relative humidity."
+            ),
+            "missing_sensor_wbgt_c": settings.UNKNOWN_ZONE_WBGT_C,
+            "example_39c_air_40_percent_rh": {
+                "air_temperature_c": example_temperature,
+                "relative_humidity_percent": example_humidity,
+                "wet_bulb_c": round(
+                    heat_model.stull_wet_bulb(example_temperature, example_humidity),
+                    2,
+                ),
+                "wbgt_c": round(
+                    heat_model.approx_wbgt(example_temperature, example_humidity),
+                    2,
+                ),
+            },
+        },
+        "work_rest_table": config.WORK_REST_TABLE,
+        "default_relative_humidity_percent": settings.SIMULATED_RELATIVE_HUMIDITY_PERCENT,
+        "work_rest_limits_are_placeholders": True,
+        "heat_limit_load": settings.HEAT_LIMIT_LOAD,
+        "heat_window_slots": settings.HEAT_WINDOW_SLOTS,
+        "slot_minutes": settings.SLOT_MINUTES,
+    }
+
+
+@app.get("/readings")
+def readings(
+    zone: str = Query(default="ironing", pattern="^(sewing|ironing|finishing)$"),
+    minutes: int = Query(default=60, ge=1, le=1440),
+    session: Session = Depends(get_db),
+) -> dict[str, Any]:
+    start = database.utc_now() - timedelta(minutes=minutes)
+    entries = session.scalars(
+        select(database.SensorReading)
+        .where(
+            database.SensorReading.zone == zone,
+            database.SensorReading.recorded_at >= start,
+        )
+        .order_by(database.SensorReading.recorded_at.asc())
+    ).all()
+    return {
+        "zone": zone,
+        "minutes": minutes,
+        "readings": [
+            {
+                "temp_c": entry.temp_c,
+                "humidity_percent": entry.humidity_percent,
+                "wbgt_c": entry.wbgt_c,
+                "source": entry.source,
+                "recorded_at": _aware(entry.recorded_at).isoformat(),
+            }
+            for entry in entries
+        ],
+    }
 
 
 @app.get("/status")
@@ -361,13 +514,22 @@ def _mqtt_connected() -> bool:
 def create_plan(session: Session = Depends(get_db)) -> dict[str, Any]:
     stations_list, workers_list = _stations_workers()
     zone_wbgt, zone_data = _environment(session)
+    previous_assignments = _previous_assignments(session)
+    started = clock.perf_counter()
     plan = optimizer.optimize_plan(
         zone_wbgt,
         previous_loads=_load_history(session, workers_list),
         previous_empty_slots=_empty_history(session, stations_list),
-        previous_assignments=_previous_assignments(session),
+        previous_assignments=previous_assignments,
     )
+    plan["solver_time_seconds"] = round(clock.perf_counter() - started, 3)
     plan["zone_data"] = zone_data
+    _sync_first_slot_rationales(
+        plan,
+        workers_list,
+        stations_list,
+        previous_assignments,
+    )
     record = _save_decision(session, plan)
     return {"plan_id": record.id, **plan}
 
@@ -525,6 +687,7 @@ def simulate(body: SimulateRequest, session: Session = Depends(get_db)) -> dict[
     zone_wbgt, zone_data = _environment(session)
     simulated_wbgt = heat_model.approx_wbgt(body.temp_c, body.humidity_percent)
     zone_wbgt[body.zone] = simulated_wbgt
+    previous_assignments = _previous_assignments(session)
     for zone in zone_data:
         if zone["zone"] == body.zone:
             zone.update({
@@ -536,14 +699,22 @@ def simulate(body: SimulateRequest, session: Session = Depends(get_db)) -> dict[
                 "online": None,
                 "stale": False,
             })
+    started = clock.perf_counter()
     plan = optimizer.optimize_plan(
         zone_wbgt,
         previous_loads=_load_history(session, worker_rows),
         previous_empty_slots=_empty_history(session, station_rows),
-        previous_assignments=_previous_assignments(session),
+        previous_assignments=previous_assignments,
     )
+    plan["solver_time_seconds"] = round(clock.perf_counter() - started, 3)
     plan["zone_data"] = zone_data
     plan["simulation_only"] = True
+    _sync_first_slot_rationales(
+        plan,
+        worker_rows,
+        station_rows,
+        previous_assignments,
+    )
     return plan
 
 

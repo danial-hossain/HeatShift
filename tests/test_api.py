@@ -134,3 +134,71 @@ def test_demo_sensor_is_labeled_and_does_not_save_readings(client):
     with database.SessionLocal() as session:
         assert session.query(database.SensorReading).count() == 0
         assert session.query(database.WorkerExposure).count() == 0
+
+
+def test_plan_rationales_match_first_slot_assignments(client):
+    plan = _propose(client)
+    shown = {
+        item["worker_id"]: item["station_id"]
+        for item in plan["slots"][0]["assignments"]
+    }
+    changes = {item["worker_id"]: item for item in plan["changes"]}
+    worker_lines = {
+        line.split(":", 1)[0]: line
+        for line in plan["why"]
+        if line.split(":", 1)[0] in {worker["id"] for worker in plan["workers"]}
+    } if "workers" in plan else {
+        line.split(":", 1)[0]: line
+        for line in plan["why"]
+        if line.startswith("worker_")
+    }
+
+    assert set(worker_lines) == set(changes)
+    for worker_id, line in worker_lines.items():
+        actual_station = shown.get(worker_id)
+        change = changes[worker_id]
+        assert change["to_station"] == actual_station
+        assert change["from_station"] != actual_station
+        if actual_station is None:
+            assert "rest" in line.lower()
+        else:
+            assert f"→ {actual_station};" in line
+
+
+def test_method_endpoint_exposes_the_unchanged_wbgt_formula(client):
+    response = client.get("/method")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["wbgt"]["weights"] == {"wet_bulb": 0.7, "air_temperature": 0.3}
+    assert data["wbgt"]["radiant_or_steam_adjustment"] is False
+    assert data["work_rest_limits_are_placeholders"] is True
+    assert data["wbgt"]["missing_sensor_wbgt_c"] == settings.UNKNOWN_ZONE_WBGT_C
+
+
+def test_workers_have_sample_names_and_current_status(client):
+    response = client.get("/workers")
+    assert response.status_code == 200
+    data = response.json()
+    worker = data["workers"][0]
+    assert data["display_name_label"] == "Sample workers"
+    assert worker["display_name"].startswith("Sample worker ")
+    assert worker["id"] == "worker_01"
+    assert worker["current_status"] == "unknown"
+
+
+def test_readings_endpoint_returns_recent_sensor_data(client):
+    with database.SessionLocal() as session:
+        session.add(database.SensorReading(
+            zone="ironing",
+            temp_c=31,
+            humidity_percent=60,
+            wbgt_c=29,
+            source="mqtt",
+            recorded_at=database.utc_now(),
+        ))
+        session.commit()
+
+    response = client.get("/readings?zone=ironing&minutes=60")
+
+    assert response.status_code == 200
+    assert response.json()["readings"][0]["wbgt_c"] == 29
