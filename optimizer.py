@@ -76,6 +76,79 @@ def fixed_best_assignments(
     return assignment
 
 
+def _add_stability_constraints(
+    model: cp_model.CpModel,
+    x: dict[tuple[str, str, int], cp_model.IntVar],
+    workers: list[dict[str, Any]],
+    stations: list[dict[str, Any]],
+    slot_count: int,
+    previous_assignments: dict[str, str] | None,
+) -> list[cp_model.IntVar]:
+    """Hint the baseline schedule and count assignment changes, including rest."""
+    initial_assignments = (
+        previous_assignments
+        if previous_assignments is not None
+        else fixed_best_assignments(workers, stations)
+    )
+    rests: dict[tuple[str, int], cp_model.IntVar] = {}
+    changes = []
+
+    for worker in workers:
+        worker_id = worker["id"]
+        expected_station = initial_assignments.get(worker_id)
+        for slot in range(slot_count):
+            assigned = [
+                x[(worker_id, station["id"], slot)]
+                for station in stations
+                if (worker_id, station["id"], slot) in x
+            ]
+            rest = model.NewBoolVar(f"rest_{worker_id}_{slot}")
+            rests[(worker_id, slot)] = rest
+            model.Add(sum(assigned) + rest == 1)
+
+            expected_is_available = (
+                expected_station is not None
+                and (worker_id, expected_station, slot) in x
+            )
+            model.AddHint(rest, int(not expected_is_available))
+            for station in stations:
+                variable = x.get((worker_id, station["id"], slot))
+                if variable is not None:
+                    model.AddHint(
+                        variable, int(station["id"] == expected_station)
+                    )
+
+        first_change = model.NewBoolVar(f"change_{worker_id}_initial")
+        previous_variable = (
+            x.get((worker_id, expected_station, 0))
+            if expected_station is not None
+            else None
+        )
+        if expected_station is None:
+            model.Add(first_change >= 1 - rests[(worker_id, 0)])
+        elif previous_variable is None:
+            model.Add(first_change == 1)
+        else:
+            model.Add(first_change >= 1 - previous_variable)
+        changes.append(first_change)
+
+        for slot in range(1, slot_count):
+            change = model.NewBoolVar(f"change_{worker_id}_{slot}")
+            for station in stations:
+                station_id = station["id"]
+                previous = x.get((worker_id, station_id, slot - 1), 0)
+                current = x.get((worker_id, station_id, slot), 0)
+                model.Add(change >= previous - current)
+                model.Add(change >= current - previous)
+            previous_rest = rests[(worker_id, slot - 1)]
+            current_rest = rests[(worker_id, slot)]
+            model.Add(change >= previous_rest - current_rest)
+            model.Add(change >= current_rest - previous_rest)
+            changes.append(change)
+
+    return changes
+
+
 def _normalize_empty_history(value: Any) -> int:
     if value is None:
         return 0
@@ -311,6 +384,17 @@ def optimize_plan(
             if vars_for_worker:
                 model.Add(sum(vars_for_worker) <= 1)
 
+    stability_changes = _add_stability_constraints(
+        model,
+        x,
+        workers,
+        stations,
+        settings.HORIZON_SLOTS,
+        previous_assignments
+        if previous_assignments is not None
+        else baseline_assignment,
+    )
+
     if max_restricted_heat_worker_minutes is not None:
         restricted_assignments = [
                 variable
@@ -438,7 +522,8 @@ def optimize_plan(
 
     output_scale = settings.OUTPUT_SCALE
     total_scale = settings.HEAT_LOAD_SCALE
-    tie_break_multiplier = maximum_total_output + 1
+    maximum_stability_changes = len(workers) * settings.HORIZON_SLOTS
+    tie_break_multiplier = maximum_total_output + maximum_stability_changes + 1
     heat_penalty_scaled = (
         settings.HEAT_PENALTY_PER_UNIT * output_scale // total_scale
     )
@@ -455,6 +540,7 @@ def optimize_plan(
         maximum_total_output
         + buffer_penalty_scaled * maximum_buffer_slack
         + bottleneck_coverage_penalty_scaled * settings.HORIZON_SLOTS
+        + maximum_stability_changes
     )
     floor_shortfall_penalty_scaled = maximum_other_penalty // output_scale + 1
     objective = (
@@ -468,6 +554,7 @@ def optimize_plan(
         - floor_shortfall_penalty_scaled
         * floor_shortfall
         * tie_break_multiplier
+        - sum(stability_changes)
     )
     model.Maximize(objective)
 
@@ -765,6 +852,7 @@ def optimize_shift(
     stations: list[dict[str, Any]],
     restricted_heat_worker_minutes: int,
     time_limit_seconds: float | None = None,
+    previous_assignments: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Optimize a full seeded shift under an explicit restricted-heat minute budget."""
     if restricted_heat_worker_minutes < 0:
@@ -823,6 +911,15 @@ def optimize_shift(
             ]
             if assigned:
                 model.Add(sum(assigned) <= 1)
+
+    stability_changes = _add_stability_constraints(
+        model,
+        x,
+        workers,
+        stations,
+        slot_count,
+        previous_assignments,
+    )
 
     heat_limit_units = int(settings.HEAT_LIMIT_LOAD * settings.HEAT_LOAD_SCALE)
     for worker in workers:
@@ -893,11 +990,15 @@ def optimize_shift(
             wip_slacks.append(slack)
 
     max_wip_slack = len(wip_slacks) * slot_count
-    tie_break_multiplier = max_total_output + max_wip_slack + 1
+    maximum_stability_changes = len(workers) * slot_count
+    tie_break_multiplier = (
+        max_total_output + max_wip_slack + maximum_stability_changes + 1
+    )
     model.Maximize(
         line_output * tie_break_multiplier
         + total_output
         - sum(wip_slacks)
+        - sum(stability_changes)
     )
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = (

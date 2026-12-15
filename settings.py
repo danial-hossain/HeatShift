@@ -1,4 +1,5 @@
 """Runtime settings and explicitly documented demo assumptions."""
+import math
 import os
 
 from dotenv import load_dotenv
@@ -26,8 +27,13 @@ WIP_EMPTY_ALLOWANCE = 1
 # Assumption: penalize each unavoidable extra empty slot by 1000 pieces.
 WIP_EXTRA_EMPTY_PENALTY = 1000
 
-# Assumption: CP-SAT has at most ten seconds for each optimization.
-SOLVER_TIME_LIMIT_SECONDS = 10
+# Assumption: CP-SAT has at most ten seconds for each optimization unless overridden.
+try:
+    SOLVER_TIME_LIMIT_SECONDS = float(os.getenv("SOLVER_TIME_LIMIT_S", "10"))
+except ValueError as error:
+    raise ValueError("SOLVER_TIME_LIMIT_S must be a positive finite number.") from error
+if not math.isfinite(SOLVER_TIME_LIMIT_SECONDS) or SOLVER_TIME_LIMIT_SECONDS <= 0:
+    raise ValueError("SOLVER_TIME_LIMIT_S must be a positive finite number.")
 
 # Assumption: no/stale ironing sensor data means stop the ironing station until data returns.
 UNKNOWN_ZONE_WBGT_C = 40.0

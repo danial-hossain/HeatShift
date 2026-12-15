@@ -480,17 +480,16 @@ function overLimitMinutes(plan, method) {
     .reduce((sum, worker) => sum + Number(worker.excess_windows || 0) * Number(method?.slot_minutes || 15), 0);
 }
 
-function PlanStats({ plan, stations, method }) {
+function PlanStats({ plan, workers, method }) {
   const output = plan?.stopped_stations?.length
     ? 0
     : Number(plan?.min_station_output_pieces ?? 0);
   const hours = (plan?.slots?.length || 8) * Number(method?.slot_minutes || 15) / 60;
-  const swaps = plan?.changes?.length || 0;
-  const moved = new Set((plan?.changes || []).map((change) => change.worker_id)).size;
+  const swaps = firstSlotRationales(plan, workers).length;
   const stats = [
     { title: "Expected line output", value: `${output.toFixed(2)}`, sub: `garments in the next ${hours} hours`, icon: Shirt, tone: "safe" },
     { title: "Over heat limit", value: `${overLimitMinutes(plan, method)} min`, sub: "rolling worker heat-load windows", icon: ShieldCheck, tone: "safe" },
-    { title: "Swaps", value: `${swaps}`, sub: `${moved} people move in the first slot`, icon: RefreshCw, tone: "orange" },
+    { title: "Swaps", value: `${swaps}`, sub: "workers with first-slot assignment changes", icon: RefreshCw, tone: "orange" },
     { title: "Solver", value: titleCase(plan?.solver_status || "unknown"), sub: `${Number(plan?.solver_time_seconds || 0).toFixed(2)} s · OR-Tools`, icon: Cpu, tone: "blue" },
   ];
   return <div className="stat-grid">{stats.map(({ title, value, sub, icon: Icon, tone }) => <article className="card stat-card" key={title}><span className={`stat-icon ${tone}`}><Icon size={22} /></span><span><small>{title}</small><strong>{value}</strong><small className="substat">{sub}</small></span></article>)}</div>;
@@ -588,7 +587,7 @@ function PlanPage({ plan, setPlan, stations, workers, zones, method, refreshLog,
       {message && <div className="notice success">{message}</div>}
       <SensorOfflineBanner zone={ironingZone} onWhatIf={onWhatIf} />
       {!plan ? <EmptyState>Enter an admin key and generate a plan to view the 2-hour rotation.</EmptyState> : <>
-        <PlanStats plan={plan} stations={stations} method={method} />
+        <PlanStats plan={plan} workers={workers} method={method} />
         {stopped && <StoppedStationBanner station={stopped} stations={stations} plan={plan} workers={workers} method={method} />}
         <section className="card">
           <div className="section-heading">
@@ -601,10 +600,9 @@ function PlanPage({ plan, setPlan, stations, workers, zones, method, refreshLog,
           <div className="section-heading"><div><h2>Why this plan?</h2><p>Rationales are checked against the assignment shown in slot one.</p></div></div>
           <div className="why-grid">
             <article className="why-card"><ShieldCheck size={18} color="var(--safe-text)" /><strong>Heat load</strong><p>{plan.unsafe_worker_minutes || 0} restricted-heat worker-minutes across the planning horizon. Restricted work minutes are not, by themselves, an exceedance.</p></article>
-            <article className="why-card"><Users size={18} color="var(--rest)" /><strong>Changed assignments</strong>{rationales.length ? rationales.slice(0, 3).map((line) => <p key={line}>{line}</p>) : <p>No first-slot assignment changed from the previous plan/baseline.</p>}</article>
+            <article className="why-card"><Users size={18} color="var(--rest)" /><strong>Changed assignments ({rationales.length})</strong>{rationales.length ? rationales.map((line) => <p key={line}>{line}</p>) : <p>No first-slot assignment changed from the previous plan/baseline.</p>}</article>
             <article className="why-card"><Activity size={18} color="var(--lime)" /><strong>Solver rationale</strong><p>{generalReasons[0] || `Solver status: ${plan.solver_status}.`}</p></article>
           </div>
-          {rationales.length > 3 && <details className="method-details"><summary>All first-slot changes ({rationales.length})</summary>{rationales.map((line) => <p key={line}>{line}</p>)}</details>}
         </section>
         <div className="supervisor-grid"><SupervisorPanel plan={plan} workers={workers} stations={stations} setPlan={setPlan} onRefresh={refreshLog} />
           <section className="card"><div className="section-heading"><div><h2>Plan context</h2><p>WBGT snapshots and station stops from the API.</p></div><Thermometer size={18} color="var(--danger)" /></div>

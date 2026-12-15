@@ -127,6 +127,32 @@ def test_fixed_seed_and_deterministic_time_produce_repeatable_schedule():
     assert signature(first) == signature(second)
 
 
+def test_stable_input_keeps_workers_on_their_station_across_slots():
+    stations = [
+        {"id": "collar", "zone": "sewing", "intensity": "moderate", "rate": 10},
+        {"id": "ironing", "zone": "ironing", "intensity": "moderate", "rate": 10},
+    ]
+    workers = [
+        {"id": "worker_a", "skills": {"collar": 1.0, "ironing": 1.0}},
+        {"id": "worker_b", "skills": {"collar": 1.0, "ironing": 1.0}},
+    ]
+    baseline = optimizer.fixed_best_assignments(workers, stations)
+    plan = optimizer.optimize_plan(
+        {"sewing": 24, "ironing": 24},
+        stations=stations,
+        workers=workers,
+        previous_assignments=baseline,
+    )
+
+    assert plan["solver_status"] in {"optimal", "feasible"}
+    for slot in plan["slots"]:
+        assignments = {
+            item["worker_id"]: item["station_id"]
+            for item in slot["assignments"]
+        }
+        assert assignments == baseline
+
+
 def test_plan_respects_shift_remaining_restricted_minute_budget():
     stations, workers = optimizer.load_inputs()
     plan = optimizer.optimize_plan(
