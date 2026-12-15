@@ -4,7 +4,10 @@ from __future__ import annotations
 import json
 import logging
 import math
+import re
+import socket
 import threading
+import uuid
 from datetime import timedelta
 
 import paho.mqtt.client as mqtt
@@ -20,10 +23,39 @@ _client: mqtt.Client | None = None
 _client_lock = threading.Lock()
 
 
+def make_client_id(hostname: str | None = None) -> str:
+    host = hostname or socket.gethostname()
+    safe_host = re.sub(r"[^A-Za-z0-9.-]", "-", host)[:48] or "unknown-host"
+    return f"heatshift-api-{safe_host}-{uuid.uuid4().hex[:10]}"
+
+
 def on_connect(client, userdata, flags, reason_code, properties=None):
-    logger.info("MQTT connected: %s", reason_code)
     if reason_code == 0:
-        client.subscribe(settings.MQTT_TOPIC)
+        logger.info("MQTT connected successfully: reason_code=%s", reason_code)
+        result, mid = client.subscribe(settings.MQTT_TOPIC)
+        logger.info(
+            "MQTT subscribe requested: topic=%s mid=%s result=%s reason_code=%s",
+            settings.MQTT_TOPIC,
+            mid,
+            result,
+            reason_code,
+        )
+    else:
+        logger.error("MQTT connection rejected: reason_code=%s", reason_code)
+
+
+def on_disconnect(client, userdata, disconnect_flags, reason_code, properties=None):
+    log = logger.info if reason_code == 0 else logger.warning
+    log("MQTT disconnected: reason_code=%s", reason_code)
+
+
+def on_subscribe(client, userdata, mid, reason_code_list, properties=None):
+    logger.info(
+        "MQTT subscription acknowledged: topic=%s mid=%s reason_code=%s",
+        settings.MQTT_TOPIC,
+        mid,
+        ", ".join(str(reason_code) for reason_code in reason_code_list),
+    )
 
 
 def on_message(client, userdata, msg):
@@ -79,9 +111,23 @@ def start_listener() -> mqtt.Client:
     with _client_lock:
         if _client is not None:
             return _client
-        client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
+        client_id = make_client_id()
+        client = mqtt.Client(
+            mqtt.CallbackAPIVersion.VERSION2,
+            client_id=client_id,
+        )
         client.on_connect = on_connect
+        client.on_disconnect = on_disconnect
+        client.on_subscribe = on_subscribe
         client.on_message = on_message
+        client.reconnect_delay_set(min_delay=1, max_delay=120)
+        logger.info(
+            "Starting MQTT listener: client_id=%s host=%s port=%s topic=%s reconnect_backoff=1-120s",
+            client_id,
+            settings.MQTT_HOST,
+            settings.MQTT_PORT,
+            settings.MQTT_TOPIC,
+        )
         client.connect_async(settings.MQTT_HOST, settings.MQTT_PORT, keepalive=60)
         client.loop_start()
         _client = client

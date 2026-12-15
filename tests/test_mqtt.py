@@ -6,6 +6,19 @@ import mqtt_listener
 from heat_model import approx_wbgt
 
 
+def test_mqtt_client_ids_are_unique_per_process():
+    client_ids = {
+        mqtt_listener.make_client_id("line-3-local")
+        for _ in range(10)
+    }
+
+    assert len(client_ids) == 10
+    assert all(
+        client_id.startswith("heatshift-api-line-3-local-")
+        for client_id in client_ids
+    )
+
+
 def test_sensor_payload_is_saved_and_rate_limited(tmp_path):
     db_path = tmp_path / "sensor-test.db"
     database.configure_database(f"sqlite:///{db_path.as_posix()}")

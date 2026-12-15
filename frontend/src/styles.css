@@ -87,6 +87,8 @@ input:focus,select:focus,textarea:focus { border-color: var(--lime); }
 }
 .stopped-banner strong { display: block; margin-bottom: 4px; color: #FFB5B8; }
 .stopped-banner p { margin: 0; font-size: 12px; line-height: 1.65; }
+.sensor-offline-banner { align-items: center; margin: 13px 0; }
+.sensor-offline-banner .button { flex: 0 0 auto; margin-left: auto; }
 .pill { display: inline-flex; align-items: center; gap: 5px; padding: 5px 9px; border-radius: 999px; font: 600 9px var(--font-mono); text-transform: uppercase; }
 .pill.safe { color: var(--safe-text); background: var(--safe-bg); }
 .pill.caution { color: var(--caution); background: #382E16; }
@@ -288,6 +290,8 @@ tbody tr:last-child td,tbody tr:last-child th { border-bottom: 0; }
   .stat-grid,.impact-stats,.system-grid,.form-grid,.worker-toolbar { grid-template-columns: 1fr 1fr; }
   .worker-grid { grid-template-columns: 1fr; }
   .why-grid { grid-template-columns: 1fr; }
+  .sensor-offline-banner { align-items: flex-start; flex-wrap: wrap; }
+  .sensor-offline-banner .button { margin-left: 0; }
   .override-grid { grid-template-columns: 1fr 1fr; }
   .home-hero h1 { font-size: 42px; letter-spacing: -1.8px; }
   .home-stat strong { font-size: 36px; }

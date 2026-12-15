@@ -195,6 +195,26 @@ function StoppedStationBanner({ station, stations, plan, workers, method }) {
   );
 }
 
+function SensorOfflineBanner({ zone, onWhatIf }) {
+  if (!zone || zone.online !== false) return null;
+  const parsedLastSeen = zone.last_seen ? new Date(zone.last_seen) : null;
+  const lastSeenTime = parsedLastSeen && !Number.isNaN(parsedLastSeen.getTime())
+    ? parsedLastSeen.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false })
+    : null;
+  return (
+    <div className="stopped-banner sensor-offline-banner" role="alert">
+      <WifiOff size={22} aria-hidden="true" />
+      <div>
+        <strong>{lastSeenTime
+          ? `Sensor offline — using last reading from ${lastSeenTime}`
+          : "Sensor offline — no last reading available"}</strong>
+        <p>Stale readings are shown for context only; the plan treats the sensor as unsafe and keeps ironing stopped until fresh data returns.</p>
+      </div>
+      <button className="button primary" type="button" onClick={onWhatIf}>Use What-if instead</button>
+    </div>
+  );
+}
+
 function getStoppedStation(stations, zones, method, plan) {
   const stoppedIds = new Set((plan?.stopped_stations || []).map((item) => item.station_id));
   return stations.find((station) => {
@@ -345,7 +365,7 @@ function RestRoom({ plan, workers, method }) {
   );
 }
 
-function LiveFloorPage({ zones, zoneError, stations, plan, workers, method, readings, readingsLoading, onReview, onRefresh }) {
+function LiveFloorPage({ zones, zoneError, stations, plan, workers, method, readings, readingsLoading, onReview, onWhatIf, onRefresh }) {
   const [demoMode, setDemoMode] = useState(false);
   const [demoReading, setDemoReading] = useState(null);
   const [demoError, setDemoError] = useState("");
@@ -371,11 +391,13 @@ function LiveFloorPage({ zones, zoneError, stations, plan, workers, method, read
       : zone);
   }, [demoMode, demoReading, zones]);
   const stopped = getStoppedStation(stations, displayedZones, method, plan);
+  const ironingZone = displayedZones.find((zone) => zone.zone === "ironing");
   return (
     <>
       <PageTitle eyebrow={`LIVE FLOOR · ${new Date().toLocaleDateString()}`} title="Heat across Line 3" note="Ironing telemetry is live only when its sensor is online." actions={<><label className="button"><input type="checkbox" checked={demoMode} onChange={(event) => setDemoMode(event.target.checked)} /> Demo mode</label><button className="button primary" type="button" onClick={onRefresh}><RefreshCw size={15} /> Refresh</button></>} />
       <ErrorNotice error={zoneError || demoError} />
       {demoMode && <div className="notice warning"><Activity size={16} /> SIMULATED — demo values only; no readings or decisions are saved.</div>}
+      <SensorOfflineBanner zone={ironingZone} onWhatIf={onWhatIf} />
       <LiveAlert zones={displayedZones} stations={stations} method={method} plan={plan} workers={workers} onReview={onReview} />
       {stopped && <StoppedStationBanner station={stopped} stations={stations} plan={plan} workers={workers} method={method} />}
       <FloorDiagram stations={stations} zones={displayedZones} plan={plan} workers={workers} method={method} />
@@ -477,7 +499,7 @@ function SupervisorPanel({ plan, workers, stations, setPlan, onRefresh }) {
   );
 }
 
-function PlanPage({ plan, setPlan, stations, workers, zones, method, refreshLog, onGenerate }) {
+function PlanPage({ plan, setPlan, stations, workers, zones, method, refreshLog, onGenerate, onWhatIf }) {
   const [adminKey, setAdminKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -493,6 +515,8 @@ function PlanPage({ plan, setPlan, stations, workers, zones, method, refreshLog,
     finally { setBusy(false); }
   }
   const stopped = getStoppedStation(stations, zones, method, plan);
+  const ironingZone = plan?.zone_data?.find((zone) => zone.zone === "ironing")
+    || zones?.find((zone) => zone.zone === "ironing");
   const rationales = firstSlotRationales(plan, workers);
   const workerIds = new Set(workers.map((worker) => worker.id));
   const generalReasons = (plan?.why || []).filter((line) => ![...workerIds].some((id) => line.startsWith(`${id}:`)));
@@ -505,6 +529,7 @@ function PlanPage({ plan, setPlan, stations, workers, zones, method, refreshLog,
       </section>
       <ErrorNotice error={error} />
       {message && <div className="notice success">{message}</div>}
+      <SensorOfflineBanner zone={ironingZone} onWhatIf={onWhatIf} />
       {!plan ? <EmptyState>Enter an admin key and generate a plan to view the 2-hour rotation.</EmptyState> : <>
         <PlanStats plan={plan} stations={stations} method={method} />
         {stopped && <StoppedStationBanner station={stopped} stations={stations} plan={plan} workers={workers} method={method} />}
@@ -887,8 +912,8 @@ function App() {
   }, [zones]);
 
   let content;
-  if (page === "Live Floor") content = <LiveFloorPage zones={zones} zoneError={zoneResource.error} stations={stations} plan={activePlan} workers={workers} method={method} readings={readingsResource.data?.readings || []} readingsLoading={readingsResource.loading} onReview={() => changePage("Rotation Plan")} onRefresh={refreshAll} />;
-  else if (page === "Rotation Plan") content = <PlanPage plan={activePlan} setPlan={setPlan} stations={stations} workers={workers} zones={zones} method={method} refreshLog={refreshLog} onGenerate={refreshLog} />;
+  if (page === "Live Floor") content = <LiveFloorPage zones={zones} zoneError={zoneResource.error} stations={stations} plan={activePlan} workers={workers} method={method} readings={readingsResource.data?.readings || []} readingsLoading={readingsResource.loading} onReview={() => changePage("Rotation Plan")} onWhatIf={() => changePage("What-if Simulator")} onRefresh={refreshAll} />;
+  else if (page === "Rotation Plan") content = <PlanPage plan={activePlan} setPlan={setPlan} stations={stations} workers={workers} zones={zones} method={method} refreshLog={refreshLog} onGenerate={refreshLog} onWhatIf={() => changePage("What-if Simulator")} />;
   else if (page === "Workers") content = <WorkersPage workers={workers} error={workersResource.error} loading={workersResource.loading} />;
   else if (page === "What-if Simulator") content = <WhatIfPage stations={stations} workers={workers} currentPlan={activePlan} method={method} />;
   else if (page === "Impact") content = <ImpactPage metrics={metricsResource.data} />;
