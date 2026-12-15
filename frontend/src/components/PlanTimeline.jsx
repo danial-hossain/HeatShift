@@ -1,5 +1,6 @@
 import { Coffee, Flame, MoveRight, Shirt } from "lucide-react";
 import { WorkerAvatar } from "../illustrations/index.jsx";
+import { buildWorkerBlocks } from "./planTimelineModel.js";
 
 const slotMinutes = 15;
 
@@ -52,43 +53,46 @@ export default function PlanTimeline({ plan, workers = [], stations = [] }) {
           {slots.map((slot, index) => <span key={slot.slot ?? index}>{timeLabel(start, index)}</span>)}
         </div>
         {workers.map((worker) => {
-          let previousStation = changeByWorker.get(worker.id)?.from_station || null;
+          const change = changeByWorker.get(worker.id);
+          const blocks = buildWorkerBlocks(slots, worker.id, change);
           return (
             <div className="timeline-row" key={worker.id}>
               <div className="timeline-worker">
                 <WorkerAvatar id={worker.id} name={workerName(worker)} size={34} />
                 <span><strong>{workerName(worker)}</strong><small>{topSkill(worker)}</small></span>
               </div>
-              {slots.map((slot, index) => {
-                const assignment = slot.assignments?.find((item) => item.worker_id === worker.id);
-                const stationId = assignment?.station_id || null;
-                const changed = previousStation !== stationId;
+              {blocks.map((block) => {
+                const assignment = block.assignment;
+                const stationId = block.stationId;
                 const station = stationById.get(stationId);
                 const isRest = !assignment;
                 const isHot = Boolean(assignment && (
                   station?.zone === "ironing" || Number(assignment.work_fraction) < 1
                 ));
                 const reason = isRest ? "Paid rest in this interval." : `Assigned to ${stationId}.`;
-                const label = isRest ? "Paid rest" : `${stationId}${changed ? " ← swaps in" : ""}`;
-                const time = timeLabel(start, index);
+                const label = isRest
+                  ? "Paid rest"
+                  : `${stationId}${block.changed ? " ← swaps in" : block.moved ? " ← moved" : ""}`;
+                const time = timeLabel(start, block.startIndex);
+                const endTime = timeLabel(start, block.startIndex + block.length);
                 const title = [
                   `${workerName(worker)}: ${isRest ? "rest" : stationId}`,
-                  `Time ${time}`,
+                  `Time ${time}–${endTime}`,
                   assignment ? `WBGT ${Number(assignment.wbgt_c).toFixed(1)}°C` : "",
                   reason,
                 ].filter(Boolean).join(" · ");
-                previousStation = stationId;
                 return (
                   <button
-                    className={`slot-cell ${isRest ? "rest" : isHot ? "hot" : "cool"} ${changed ? "changed" : ""}`}
+                    className={`slot-cell ${isRest ? "rest" : isHot ? "hot" : "cool"} ${block.changed ? "changed" : ""}`}
                     type="button"
-                    key={`${worker.id}-${slot.slot ?? index}`}
+                    key={`${worker.id}-${block.startIndex}`}
+                    style={{ gridColumn: `${block.startIndex + 2} / span ${block.length}` }}
                     title={title}
                     aria-label={title}
                   >
                     {isRest ? <Coffee size={14} aria-hidden="true" /> : isHot ? <Flame size={14} aria-hidden="true" /> : <Shirt size={14} aria-hidden="true" />}
                     <span>{label}</span>
-                    {changed && <MoveRight size={12} aria-hidden="true" />}
+                    {block.moved && <MoveRight size={12} aria-hidden="true" />}
                   </button>
                 );
               })}

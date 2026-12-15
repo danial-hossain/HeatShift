@@ -181,7 +181,7 @@ def test_workers_have_sample_names_and_current_status(client):
     data = response.json()
     worker = data["workers"][0]
     assert data["display_name_label"] == "Sample workers"
-    assert worker["display_name"].startswith("Sample worker ")
+    assert worker["display_name"] == "Rahima"
     assert worker["id"] == "worker_01"
     assert worker["current_status"] == "unknown"
 

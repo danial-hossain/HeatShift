@@ -359,7 +359,7 @@ def workers(session: Session = Depends(get_db)) -> dict[str, Any]:
         current_station = assignments.get(worker["id"])
         output.append({
             **worker,
-            "display_name": f"Sample worker {display_number}",
+            "display_name": worker.get("display_name") or f"Sample worker {display_number}",
             "current_station": current_station,
             "current_status": (
                 "working" if current_station

@@ -3,6 +3,7 @@
   "workers": [
     {
       "id": "worker_01",
+      "display_name": "Rahima",
       "skills": {
         "collar": 0.9,
         "sleeve": 0.5,
@@ -14,6 +15,7 @@
     },
     {
       "id": "worker_02",
+      "display_name": "Karim",
       "skills": {
         "collar": 0.5,
         "sleeve": 0.9,
@@ -25,6 +27,7 @@
     },
     {
       "id": "worker_03",
+      "display_name": "Nusrat",
       "skills": {
         "collar": 0.4,
         "sleeve": 0.6,
@@ -36,6 +39,7 @@
     },
     {
       "id": "worker_04",
+      "display_name": "Faisal",
       "skills": {
         "collar": 0.6,
         "sleeve": 0.4,
@@ -47,6 +51,7 @@
     },
     {
       "id": "worker_05",
+      "display_name": "Shirin",
       "skills": {
         "collar": 0.7,
         "sleeve": 0.6,
@@ -58,6 +63,7 @@
     },
     {
       "id": "worker_06",
+      "display_name": "Imran",
       "skills": {
         "collar": 0.4,
         "sleeve": 0.7,
@@ -69,6 +75,7 @@
     },
     {
       "id": "worker_07",
+      "display_name": "Farzana",
       "skills": {
         "collar": 0.6,
         "sleeve": 0.5,
@@ -80,6 +87,7 @@
     },
     {
       "id": "worker_08",
+      "display_name": "Rafiq",
       "skills": {
         "collar": 0.5,
         "sleeve": 0.6,

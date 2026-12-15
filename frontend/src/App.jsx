@@ -617,29 +617,46 @@ function PlanPage({ plan, setPlan, stations, workers, zones, method, refreshLog,
   );
 }
 
-function WorkerCard({ worker }) {
+function WorkerCard({ worker, stations, zones, method }) {
   const current = Number(worker.current_heat_load || 0);
   const limit = Number(worker.heat_limit_load || 4);
   const progress = Math.min(100, (current / (limit || 1)) * 100);
   const near = current >= limit * 0.75;
-  const status = worker.current_status === "resting"
-    ? current > 0 ? "recovering" : "rested"
-    : near ? "near limit"
-      : worker.current_station ? "cool station" : "unassigned";
+  const station = stations.find((item) => item.id === worker.current_station);
+  const zone = station && zones.find((item) => item.zone === station.zone);
+  const workFraction = zone
+    ? getWorkFraction(zone.wbgt_c, station.intensity, method)
+    : null;
+  const status = near
+    ? "near limit"
+    : worker.current_status === "resting"
+      ? "resting"
+      : station
+      ? workFraction == null
+        ? "heat level unavailable"
+        : workFraction < 1 ? "hot station" : "cool station"
+        : "unassigned";
   const skills = Object.entries(worker.skills || {}).sort((left, right) => Number(right[1]) - Number(left[1])).slice(0, 3);
+  const windowSlots = Number(method?.heat_window_slots || 4);
+  const slotMinutes = Number(method?.slot_minutes || 15);
+  const windowMinutes = windowSlots * slotMinutes;
+  const heatLoadExplanation = `Heat-load score sums modeled load across the rolling ${windowSlots} ${slotMinutes}-minute slots. Lower allowed work fractions add more load per slot; it is not a count of working minutes.`;
   return (
     <article className="card worker-card">
       <div className="worker-head"><WorkerAvatar id={worker.id} name={displayName(worker)} size={48} /><span><strong>{displayName(worker)}</strong><small>now: {worker.current_station || titleCase(worker.current_status || "unknown")}</small></span>
-        <span className="load-ring" style={{ "--ring-color": near ? "var(--danger)" : "var(--safe)", "--ring-progress": `${progress}%` }} title={`${current.toFixed(2)} of ${limit} heat-load units`}><strong>{current.toFixed(0)}</strong></span>
+        <span className="load-ring" style={{ "--ring-color": near ? "var(--danger)" : "var(--safe)", "--ring-progress": `${progress}%` }} title={heatLoadExplanation}><strong>{current.toFixed(1)}</strong></span>
       </div>
-      <div className="worker-status-line"><span>Rolling heat load (limit {limit})</span><b className={near ? "danger-text" : "safe-text"}>{status}</b></div>
+      <div className="worker-status-line">
+        <span>Heat-load points in the last {windowMinutes} min: {current.toFixed(2)} of {limit} allowed <span className="tooltip-wrap" role="img" tabIndex={0} aria-label={heatLoadExplanation} title={heatLoadExplanation}><CircleHelp size={13} /></span></span>
+        <b className={near ? "danger-text" : "safe-text"}>{status}</b>
+      </div>
       <p className="muted">Restricted-heat time today: {worker.today_restricted_minutes || 0} min</p>
       {skills.map(([station, value]) => <div className="skill-row" key={station}><span>{station}</span><span className="skill-track"><span className={`skill-fill ${station === "ironing" ? "iron" : ""}`} style={{ width: `${Math.min(100, Number(value) * 100)}%` }} /></span><span>{Number(value).toFixed(2)}</span></div>)}
     </article>
   );
 }
 
-function WorkersPage({ workers, error, loading }) {
+function WorkersPage({ workers, stations, zones, method, error, loading }) {
   const [filter, setFilter] = useState("all");
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState("exposure");
@@ -668,7 +685,7 @@ function WorkersPage({ workers, error, loading }) {
         {[["all", `All ${counts.all}`], ["near", `Near limit · ${counts.near}`], ["resting", `Resting · ${counts.resting}`], ["iron", `Can iron · ${counts.iron}`]].map(([key, label]) => <button type="button" key={key} className={`filter-chip ${filter === key ? "active" : ""}`} onClick={() => setFilter(key)}>{label}</button>)}
       </div>
       <p className="muted">Ring = current rolling heat-load units versus the backend limit. Bars show sample skill values; restricted-heat minutes are actual recorded work slots.</p>
-      {loading && !workers.length ? <SkeletonGrid count={4} /> : filtered.length ? <div className="worker-grid">{filtered.map((worker) => <WorkerCard worker={worker} key={worker.id} />)}</div> : <EmptyState>No sample workers match this filter.</EmptyState>}
+      {loading && !workers.length ? <SkeletonGrid count={4} /> : filtered.length ? <div className="worker-grid">{filtered.map((worker) => <WorkerCard worker={worker} stations={stations} zones={zones} method={method} key={worker.id} />)}</div> : <EmptyState>No sample workers match this filter.</EmptyState>}
     </>
   );
 }
@@ -974,7 +991,7 @@ function App() {
   let content;
   if (page === "Live Floor") content = <LiveFloorPage zones={zones} zoneError={zoneResource.error} stations={stations} plan={activePlan} workers={workers} method={method} readings={readingsResource.data?.readings || []} readingsLoading={readingsResource.loading} onReview={() => changePage("Rotation Plan")} onWhatIf={() => changePage("What-if Simulator")} onRefresh={refreshAll} />;
   else if (page === "Rotation Plan") content = <PlanPage plan={activePlan} setPlan={setPlan} stations={stations} workers={workers} zones={zones} method={method} refreshLog={refreshLog} onGenerate={refreshLog} onWhatIf={() => changePage("What-if Simulator")} />;
-  else if (page === "Workers") content = <WorkersPage workers={workers} error={workersResource.error} loading={workersResource.loading} />;
+  else if (page === "Workers") content = <WorkersPage workers={workers} stations={stations} zones={zones} method={method} error={workersResource.error} loading={workersResource.loading} />;
   else if (page === "What-if Simulator") content = <WhatIfPage stations={stations} workers={workers} currentPlan={activePlan} method={method} />;
   else if (page === "Impact") content = <ImpactPage metrics={metricsResource.data} />;
   else if (page === "Home") content = <HomePage metrics={metricsResource.data} onNavigate={changePage} />;
