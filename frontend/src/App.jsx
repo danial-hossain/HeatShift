@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity, AlertTriangle, ArrowRight, BarChart3, CalendarDays, Check,
   ChevronDown, CircleHelp, ClipboardList, Clock3, Cloud, Coffee, Cpu,
@@ -17,17 +17,7 @@ import {
 } from "./illustrations/index.jsx";
 
 const API_URL = (import.meta.env.VITE_API_URL || "http://localhost:8000").replace(/\/$/, "");
-const NAV_ITEMS = [
-  ["Live Floor", Activity],
-  ["Rotation Plan", CalendarDays],
-  ["Workers", Users],
-  ["What-if Simulator", SlidersHorizontal],
-  ["Impact", BarChart3],
-  ["Home", House],
-  ["History", ClipboardList],
-  ["System & Method", Cpu],
-];
-
+const LazyFactoryScene = lazy(() => import("./twin/FactoryScene.jsx"));
 async function api(path, options = {}) {
   const response = await fetch(`${API_URL}${path}`, {
     ...options,
@@ -136,16 +126,18 @@ function planSnapshotText(plan, zoneName) {
   return `From plan #${plan.plan_id ?? "—"} at ${time} · ${zoneName} ${Number(snapshot.wbgt_c).toFixed(1)}°C`;
 }
 
+function stationConditionsChanged(station, liveZones, plan, method) {
+  const liveZone = liveZones.find((zone) => zone.zone === station.zone);
+  const snapshot = planSnapshotZone(plan, station.zone);
+  if (!liveZone || !snapshot || !(liveZone.online === true || liveZone.simulated === true)) return false;
+  const liveLevel = stationRisk(getWorkFraction(liveZone.wbgt_c, station.intensity, method));
+  const plannedLevel = stationRisk(getWorkFraction(snapshot.wbgt_c, station.intensity, method));
+  return liveLevel !== plannedLevel;
+}
+
 function hasConditionsChanged(stations, liveZones, plan, method) {
-  if (!plan?.zone_data?.length) return false;
-  return stations.some((station) => {
-    const liveZone = liveZones.find((zone) => zone.zone === station.zone);
-    const snapshot = planSnapshotZone(plan, station.zone);
-    if (!liveZone || !snapshot || !(liveZone.online === true || liveZone.simulated === true)) return false;
-    const liveLevel = stationRisk(getWorkFraction(liveZone.wbgt_c, station.intensity, method));
-    const plannedLevel = stationRisk(getWorkFraction(snapshot.wbgt_c, station.intensity, method));
-    return liveLevel !== plannedLevel;
-  });
+  return Boolean(plan?.zone_data?.length)
+    && stations.some((station) => stationConditionsChanged(station, liveZones, plan, method));
 }
 
 function titleCase(value = "") {
@@ -266,7 +258,9 @@ function FloorDiagram({ stations, zones, plan, workers, method }) {
           const assignment = assignmentByStation.get(station.id);
           const zone = zones?.find((item) => item.zone === station.zone);
           const fraction = zone
-            ? getWorkFraction(zone.wbgt_c, station.intensity, method)
+            ? method
+              ? getWorkFraction(zone.wbgt_c, station.intensity, method)
+              : Number(assignment?.work_fraction ?? 1)
             : Number(assignment?.work_fraction ?? 1);
           const risk = stationRisk(fraction);
           const worker = assignment ? workerById.get(assignment.worker_id) : null;
@@ -343,15 +337,15 @@ function LiveAlert({ zones, stations, method, plan, workers, onReview }) {
 
 function ConditionsChangedNotice({ changed, plan, zones, stations, method, onReview }) {
   if (!changed) return null;
-  const ironing = zones.find((zone) => zone.zone === "ironing");
-  const ironingStation = stations.find((station) => station.zone === "ironing");
-  const liveLevel = ironing && ironingStation
-    ? stationRisk(getWorkFraction(ironing.wbgt_c, ironingStation.intensity, method)).toUpperCase()
+  const changedStation = stations.find((station) => stationConditionsChanged(station, zones, plan, method));
+  const liveZone = changedStation && zones.find((zone) => zone.zone === changedStation.zone);
+  const liveLevel = liveZone && changedStation
+    ? stationRisk(getWorkFraction(liveZone.wbgt_c, changedStation.intensity, method)).toUpperCase()
     : null;
-  const liveSnapshot = ironing
-    ? `Live ironing ${Number(ironing.wbgt_c).toFixed(1)}°C${liveLevel ? ` · ${liveLevel}` : ""}`
+  const liveSnapshot = liveZone && changedStation
+    ? `Live ${titleCase(changedStation.zone)} ${Number(liveZone.wbgt_c).toFixed(1)}°C · ${liveLevel}`
     : null;
-  const planSnapshot = planSnapshotText(plan, "ironing");
+  const planSnapshot = changedStation ? planSnapshotText(plan, changedStation.zone) : null;
   return (
     <div className="notice conditions-changed" role="status">
       <AlertTriangle size={18} aria-hidden="true" />
@@ -415,10 +409,212 @@ function RestRoom({ plan, workers, method }) {
   );
 }
 
-function LiveFloorPage({ zones, zoneError, stations, plan, workers, method, readings, readingsLoading, onReview, onWhatIf, onRefresh }) {
+class TwinSceneErrorBoundary extends Component {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  componentDidCatch(error) {
+    this.props.onError(error);
+  }
+
+  render() {
+    return this.state.failed ? this.props.fallback : this.props.children;
+  }
+}
+
+function TwinSceneStage({
+  stations, zones, plan, workers, method, readings, adminKey,
+  onAdminKeyChange, onApprove, approvalError, approvalMessage, approvalBusy,
+}) {
+  const [smallScreen, setSmallScreen] = useState(
+    () => window.matchMedia("(max-width: 767px)").matches,
+  );
+  const [sceneError, setSceneError] = useState("");
+  useEffect(() => {
+    const query = window.matchMedia("(max-width: 767px)");
+    const update = () => setSmallScreen(query.matches);
+    update();
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
+  }, []);
+  const floorDiagram = <FloorDiagram stations={stations} zones={zones} plan={plan} workers={workers} method={method} />;
+  const fallback = <div className="twin-fallback-stage">{floorDiagram}</div>;
+  if (smallScreen) return <div className="twin-stage">{fallback}</div>;
+  return (
+    <>
+      {sceneError && <div className="notice warning" role="status">{sceneError} Showing the 2D floor instead.</div>}
+      <div className="twin-stage">
+        <TwinSceneErrorBoundary
+          fallback={fallback}
+          onError={(error) => {
+            console.error("3D factory view failed to load; using the 2D floor.", error);
+            setSceneError("The interactive 3D view is unavailable.");
+          }}
+        >
+          <Suspense fallback={<div className="twin-loading" aria-label="Loading factory 3D scene"><div className="skeleton" /></div>}>
+            <LazyFactoryScene
+              stations={stations}
+              zones={zones}
+              workers={workers}
+              fallback={fallback}
+              plan={plan}
+              method={method}
+              readings={readings}
+              adminKey={adminKey}
+              onAdminKeyChange={onAdminKeyChange}
+              onApprove={onApprove}
+              approvalError={approvalError}
+              approvalMessage={approvalMessage}
+              approvalBusy={approvalBusy}
+            />
+          </Suspense>
+        </TwinSceneErrorBoundary>
+      </div>
+    </>
+  );
+}
+
+function zoneRiskLevel(zone, stations, method) {
+  if (zone.online === false && zone.simulated !== true) return "stopped";
+  if (!method?.work_rest_table) {
+    return zone.status === "red" ? "danger" : zone.status === "yellow" ? "caution" : "safe";
+  }
+  const fractions = stations
+    .filter((station) => station.zone === zone.zone)
+    .map((station) => getWorkFraction(zone.wbgt_c, station.intensity, method));
+  if (!fractions.length) return zone.status === "red" ? "danger" : zone.status === "yellow" ? "caution" : "safe";
+  return stationRisk(Math.min(...fractions));
+}
+
+function sensorAge(lastSeen) {
+  if (!lastSeen) return "no reading";
+  const age = Math.max(0, Math.floor((Date.now() - new Date(lastSeen).getTime()) / 1000));
+  if (!Number.isFinite(age)) return "unknown age";
+  return age < 60 ? `${age}s ago` : `${Math.floor(age / 60)}m ago`;
+}
+
+function ZonesPanel({ zones, stations, workers, plan, method, status, health, open }) {
+  const assignments = new Map((plan?.slots?.[0]?.assignments || []).map((entry) => [entry.station_id, entry.worker_id]));
+  const workerById = new Map(workers.map((worker) => [worker.id, worker]));
+  const currentSensor = status?.sensor || {};
+  const lastSeen = currentSensor.last_seen || health?.last_reading_time;
+  const connected = currentSensor.online === true;
+  const mqttConnected = health?.mqtt_connected ?? currentSensor.mqtt_connected;
+  return (
+    <aside className={`zones-panel ${open ? "open" : ""}`} aria-label="Live zone overview">
+      <header className="zones-panel-heading">
+        <div><small>LINE 3 · DHAKA</small><h2>Zones</h2></div>
+        <b>{workers.length} workers</b>
+      </header>
+      <div className="zones-panel-list">
+        {zones.map((zone) => {
+          const zoneStations = stations.filter((station) => station.zone === zone.zone);
+          const risk = zoneRiskLevel(zone, stations, method);
+          const provenance = zone.simulated ? "SIMULATED" : zone.online === true ? "LIVE SENSOR" : "SENSOR OFFLINE";
+          return (
+            <section className={`zones-panel-zone ${risk} ${risk !== "safe" ? "alert-zone" : ""}`} key={zone.zone}>
+              <header>
+                <i className={`zones-dot ${risk}`} />
+                <strong>{titleCase(zone.zone)}</strong>
+                <b>{Number(zone.wbgt_c).toFixed(1)}°</b>
+              </header>
+              <small className={`zones-level ${risk}`}>{risk.toUpperCase()} · {provenance}</small>
+              {zoneStations.map((station) => {
+                const workerId = assignments.get(station.id)
+                  || workers.find((worker) => worker.current_station === station.id)?.id;
+                const worker = workerById.get(workerId);
+                return (
+                  <div className="zones-station-row" key={station.id}>
+                    {worker
+                      ? <WorkerAvatar id={worker.id} name={displayName(worker)} size={27} />
+                      : <span className="zones-empty-avatar"><Users size={14} /></span>}
+                    <strong>{titleCase(station.id.replace(/[_-]+/g, " "))}</strong>
+                    <small>{worker ? displayName(worker) : "Unassigned"}</small>
+                  </div>
+                );
+              })}
+            </section>
+          );
+        })}
+      </div>
+      <footer className="zones-sensor-card">
+        <Esp32Board />
+        <div className="zones-sensor-copy">
+          <strong>ESP32 + DHT22</strong>
+          <small><i className={`connection-dot ${connected ? "online" : ""}`} />{connected ? `live · ${sensorAge(lastSeen)}` : `${currentSensor.stale ? "stale" : "offline"} · last seen ${sensorAge(lastSeen)}`}</small>
+          <small>{mqttConnected ? "MQTT connected" : "MQTT offline"} · {health?.status === "ok" ? `${health.database || "API"} online` : "API offline"}</small>
+        </div>
+      </footer>
+      <small className="zones-disclaimer">Simulated from sample inputs; work/rest limits are placeholders. HeatShift is a decision-support demo, not a medical or regulatory device.</small>
+    </aside>
+  );
+}
+
+const RAIL_ITEMS = [
+  ["Live Floor", "Floor", Activity],
+  ["Rotation Plan", "Plan", CalendarDays],
+  ["Workers", "People", Users],
+  ["What-if Simulator", "What-if", SlidersHorizontal],
+  ["Impact", "Impact", BarChart3],
+  ["History", "History", ClipboardList],
+  ["System & Method", "System", Cpu],
+];
+
+function FloorTopbar({ page, onNavigate, plan, now, demoMode, onDemoChange, zonesOpen, onZonesToggle, onApprove, onAdminKeyChange, adminKey, approveOpen, onApproveOpen, approveError, approveMessage, approving, onRefresh }) {
+  const localTime = new Date(now).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+  return (
+    <header className="floor-topbar">
+      <nav className="floor-tabs" aria-label="Floor shortcuts">
+        <button type="button" className={page === "Live Floor" ? "active" : ""} onClick={() => onNavigate("Live Floor")}>Live floor</button>
+        <button type="button" onClick={() => onNavigate("Rotation Plan")}>Rotation plan</button>
+        <button type="button" onClick={() => onNavigate("What-if Simulator")}>What-if</button>
+        <button type="button" className="zones-toggle" aria-expanded={zonesOpen} onClick={onZonesToggle}><Layers size={14} /> Zones</button>
+        <label className={`floor-demo-toggle ${demoMode ? "active" : ""}`}><input type="checkbox" checked={demoMode} onChange={(event) => onDemoChange(event.target.checked)} /> {demoMode ? "SIMULATED · Demo mode" : "Demo mode"}</label>
+      </nav>
+      <div className="floor-top-actions">
+        <button type="button" className="floor-refresh-button" aria-label="Refresh live floor data" onClick={onRefresh}><RefreshCw size={15} /></button>
+        <span className="floor-clock"><i /> Local time {localTime}</span>
+        <button type="button" className="floor-approve-button" disabled={!plan?.plan_id || approving} onClick={() => {
+          if (adminKey) onApprove();
+          else onApproveOpen(!approveOpen);
+        }}>Approve plan #{plan?.plan_id ?? "—"}</button>
+      </div>
+      {approveOpen && (
+        <form className="floor-approve-popover" onSubmit={(event) => { event.preventDefault(); onApprove(); }}>
+          <label>Admin key<input type="password" autoComplete="current-password" value={adminKey} onChange={(event) => onAdminKeyChange(event.target.value)} placeholder="For this session only" /></label>
+          <button type="submit" className="floor-approve-button" disabled={!adminKey || !plan?.plan_id || approving}>{approving ? "Approving…" : "Approve first slot"}</button>
+          {approveError && <p role="alert">{approveError}</p>}
+          {approveMessage && <p role="status">{approveMessage}</p>}
+        </form>
+      )}
+    </header>
+  );
+}
+
+function LiveFloorPage({ page, zones, zoneError, stations, plan, workers, method, readings, readingsLoading, status, health, onNavigate, onReview, onWhatIf, onRefresh }) {
   const [demoMode, setDemoMode] = useState(false);
   const [demoReading, setDemoReading] = useState(null);
   const [demoError, setDemoError] = useState("");
+  const [adminKey, setAdminKey] = useState("");
+  const [approvalError, setApprovalError] = useState("");
+  const [approvalMessage, setApprovalMessage] = useState("");
+  const [approving, setApproving] = useState(false);
+  const [approveOpen, setApproveOpen] = useState(false);
+  const [zonesOpen, setZonesOpen] = useState(() => window.matchMedia("(min-width: 1100px)").matches);
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  useEffect(() => {
+    const query = window.matchMedia("(min-width: 1100px)");
+    const update = () => setZonesOpen(query.matches);
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
+  }, []);
   useEffect(() => {
     if (!demoMode) return undefined;
     let active = true;
@@ -440,36 +636,76 @@ function LiveFloorPage({ zones, zoneError, stations, plan, workers, method, read
       ? { ...zone, ...demoReading, online: null, simulated: true }
       : zone);
   }, [demoMode, demoReading, zones]);
-  const stopped = getStoppedStation(stations, displayedZones, method);
+  const stopped = method ? getStoppedStation(stations, displayedZones, method) : null;
   const ironingZone = displayedZones.find((zone) => zone.zone === "ironing");
-  const conditionsChanged = hasConditionsChanged(stations, displayedZones, plan, method);
+  const conditionsChanged = method ? hasConditionsChanged(stations, displayedZones, plan, method) : false;
+  const stoppedZone = stopped && displayedZones.find((zone) => zone.zone === stopped.zone);
+  const showStoppedBanner = stopped
+    && (stoppedZone?.online === true || stoppedZone?.simulated === true)
+    && !stationConditionsChanged(stopped, displayedZones, plan, method);
+  async function approveSwap() {
+    setApproving(true);
+    setApprovalError("");
+    setApprovalMessage("");
+    try {
+      const result = await api("/approve", {
+        method: "POST",
+        headers: { "X-Admin-Key": adminKey },
+        body: JSON.stringify({ plan_id: plan?.plan_id }),
+      });
+      setApprovalMessage(result.reason || "First slot approved.");
+      setApproveOpen(false);
+      await onRefresh();
+    } catch (issue) {
+      setApprovalError(issue.message);
+    } finally {
+      setApproving(false);
+    }
+  }
   return (
-    <>
-      <PageTitle eyebrow={`LIVE FLOOR · ${new Date().toLocaleDateString()}`} title="Heat across Line 3" note="Ironing telemetry is live only when its sensor is online." actions={<><label className="button"><input type="checkbox" checked={demoMode} onChange={(event) => setDemoMode(event.target.checked)} /> Demo mode</label><button className="button primary" type="button" onClick={onRefresh}><RefreshCw size={15} /> Refresh</button></>} />
-      <ErrorNotice error={zoneError || demoError} />
-      {demoMode && <div className="notice warning"><Activity size={16} /> SIMULATED — demo values only; no readings or decisions are saved.</div>}
-      <SensorOfflineBanner zone={ironingZone} onWhatIf={onWhatIf} />
-      <ConditionsChangedNotice changed={conditionsChanged} plan={plan} zones={displayedZones} stations={stations} method={method} onReview={onReview} />
-      <LiveAlert zones={displayedZones} stations={stations} method={method} plan={plan} workers={workers} onReview={onReview} />
-      {stopped && <StoppedStationBanner station={stopped} stations={stations} plan={plan} workers={workers} method={method} />}
-      <FloorDiagram stations={stations} zones={displayedZones} plan={plan} workers={workers} method={method} />
-      <div className="live-bottom">
-        <section className="card gauge-card">
-          <div className="section-heading"><div><h2>Ironing heat stress</h2><p>{displayedZones.find((zone) => zone.zone === "ironing")?.online ? "LIVE SENSOR" : "SIMULATED / FAIL-SAFE"}</p></div><Gauge size={18} color="var(--danger)" /></div>
-          {(() => {
-            const ironing = displayedZones.find((zone) => zone.zone === "ironing");
-            const thresholds = method?.work_rest_table?.heavy || [];
-            return ironing ? <>
-              <HeatGauge value={ironing.wbgt_c} thresholds={thresholds} label="WBGT" />
-              <p className="gauge-caption">{ironing.temp_c == null ? "Air temperature unavailable" : `${Number(ironing.temp_c).toFixed(1)}°C air`} · {ironing.humidity_percent == null ? "humidity unavailable" : `${Number(ironing.humidity_percent).toFixed(0)}% RH`} <WbgtHint zone={ironing} method={method} /></p>
-              <p className="gauge-caption">{(() => { const f = getWorkFraction(ironing.wbgt_c, "heavy", method); return f <= 0 ? "Work stopped by placeholder table" : `${Math.round(f * 60)} min work / ${60 - Math.round(f * 60)} min rest per hour`; })()}</p>
-            </> : <EmptyState>Ironing zone reading is unavailable.</EmptyState>;
-          })()}
-        </section>
-        <HeatHistoryChart readings={readings} loading={readingsLoading} method={method} />
-        <RestRoom plan={plan} workers={workers} method={method} />
+    <div className="digital-floor-page">
+      <TwinSceneStage
+        stations={stations} zones={displayedZones} plan={plan} workers={workers} method={method}
+        readings={readingsLoading ? [] : readings} adminKey={adminKey} onAdminKeyChange={setAdminKey}
+        onApprove={approveSwap} approvalError={approvalError}
+        approvalMessage={approvalMessage} approvalBusy={approving}
+      />
+      <FloorTopbar
+        page={page}
+        onNavigate={onNavigate}
+        plan={plan}
+        now={now}
+        demoMode={demoMode}
+        onDemoChange={setDemoMode}
+        zonesOpen={zonesOpen}
+        onZonesToggle={() => setZonesOpen((value) => !value)}
+        onApprove={approveSwap}
+        onAdminKeyChange={setAdminKey}
+        adminKey={adminKey}
+        approveOpen={approveOpen}
+        onApproveOpen={setApproveOpen}
+        approveError={approvalError}
+        approveMessage={approvalMessage}
+        approving={approving}
+        onRefresh={onRefresh}
+      />
+      <ZonesPanel
+        zones={displayedZones}
+        stations={stations}
+        workers={workers}
+        plan={plan}
+        method={method}
+        status={status}
+        health={health}
+        open={zonesOpen}
+      />
+      {(zoneError || demoError) && <div className="floor-notices"><ErrorNotice error={zoneError || demoError} /></div>}
+      <div className="floor-notices">
+        <SensorOfflineBanner zone={ironingZone} onWhatIf={onWhatIf} />
+        <ConditionsChangedNotice changed={conditionsChanged} plan={plan} zones={displayedZones} stations={stations} method={method} onReview={onReview} />
+        {showStoppedBanner && <StoppedStationBanner station={stopped} stations={stations} plan={plan} workers={workers} method={method} />}
       </div>
-    </>
+    </div>
   );
 }
 
@@ -924,20 +1160,21 @@ function SystemPage({ status, health, method, zones, error }) {
   );
 }
 
-function Sidebar({ page, setPage, status, health, open, onNavigate }) {
-  const lastSeen = status?.sensor?.last_seen || health?.last_reading_time;
-  const ageSeconds = lastSeen ? Math.max(0, Math.floor((Date.now() - new Date(lastSeen).getTime()) / 1000)) : null;
-  const online = Boolean(status?.sensor?.online);
+function Sidebar({ page, workers, onNavigate }) {
+  const profile = workers[0];
   return (
-    <aside className={`sidebar ${open ? "open" : ""}`}>
-      <div className="brand"><span className="logo-tile"><Flame size={24} /></span><span><strong className="brand-name">HeatShift</strong><small className="brand-caption">LINE 3 · DHAKA</small></span></div>
+    <aside className="sidebar icon-rail">
+      <button type="button" className="rail-logo" aria-label="HeatShift home" onClick={() => onNavigate("Home")}><Flame size={22} /></button>
       <nav className="sidebar-nav" aria-label="Main navigation">
-        {NAV_ITEMS.map(([name, Icon]) => <button type="button" key={name} className={`nav-link ${page === name ? "active" : ""}`} onClick={() => onNavigate(name)}><Icon size={18} /><span>{name}</span></button>)}
+        {RAIL_ITEMS.map(([name, label, Icon]) => (
+          <button type="button" key={name} title={name} className={`rail-link ${page === name ? "active" : ""}`} onClick={() => onNavigate(name)}>
+            <Icon size={20} /><span>{label}</span>
+          </button>
+        ))}
       </nav>
-      <div className="sidebar-status">
-        <div className="sensor-status"><Esp32Board /><span><strong>ESP32 + DHT22</strong><small><i className={`connection-dot ${online ? "online" : ""}`} />{online ? `live · ${ageSeconds ?? 0}s ago` : `offline · ${ageSeconds == null ? "no reading" : `last seen ${Math.floor(ageSeconds / 60)}m ago`}`}</small></span></div>
-        <div className="sidebar-api"><i className={`connection-dot ${health?.status === "ok" ? "online" : ""}`} />API · {health?.database ? `${health.database} online` : "connecting"}</div>
-      </div>
+      <button type="button" className="rail-profile" aria-label="Open sample workers" title={profile ? displayName(profile) : "Sample workers"} onClick={() => onNavigate("Workers")}>
+        {profile ? <WorkerAvatar id={profile.id} name={displayName(profile)} size={40} /> : <Users size={20} />}
+      </button>
     </aside>
   );
 }
@@ -946,7 +1183,6 @@ function App() {
   const [page, setPage] = useState("Live Floor");
   const [refresh, setRefresh] = useState(0);
   const [plan, setPlan] = useState(null);
-  const [menuOpen, setMenuOpen] = useState(false);
   const [toast, setToast] = useState("");
   const previousRisk = useRef(null);
   const zoneResource = useResource("/zones", refresh, 5000);
@@ -968,7 +1204,7 @@ function App() {
     ? { ...savedPlanEntry.plan, decision_created_at: savedPlanEntry.created_at }
     : null;
   const activePlan = plan || savedPlan;
-  const changePage = (next) => { setPage(next); setMenuOpen(false); };
+  const changePage = (next) => setPage(next);
   const refreshAll = () => setRefresh((value) => value + 1);
   const refreshLog = useCallback(async () => {
     const entries = await api("/log");
@@ -987,7 +1223,7 @@ function App() {
   }, [zones]);
 
   let content;
-  if (page === "Live Floor") content = <LiveFloorPage zones={zones} zoneError={zoneResource.error} stations={stations} plan={activePlan} workers={workers} method={method} readings={readingsResource.data?.readings || []} readingsLoading={readingsResource.loading} onReview={() => changePage("Rotation Plan")} onWhatIf={() => changePage("What-if Simulator")} onRefresh={refreshAll} />;
+  if (page === "Live Floor") content = <LiveFloorPage page={page} zones={zones} zoneError={zoneResource.error} stations={stations} plan={activePlan} workers={workers} method={method} readings={readingsResource.data?.readings || []} readingsLoading={readingsResource.loading} status={statusResource.data} health={healthResource.data} onNavigate={changePage} onReview={() => changePage("Rotation Plan")} onWhatIf={() => changePage("What-if Simulator")} onRefresh={refreshAll} />;
   else if (page === "Rotation Plan") content = <PlanPage plan={activePlan} setPlan={setPlan} stations={stations} workers={workers} zones={zones} method={method} refreshLog={refreshLog} onGenerate={refreshLog} onWhatIf={() => changePage("What-if Simulator")} />;
   else if (page === "Workers") content = <WorkersPage workers={workers} stations={stations} zones={zones} method={method} error={workersResource.error} loading={workersResource.loading} />;
   else if (page === "What-if Simulator") content = <WhatIfPage stations={stations} workers={workers} currentPlan={activePlan} method={method} />;
@@ -998,13 +1234,9 @@ function App() {
 
   return (
     <div className="app-shell">
-      <div className="mobile-header">
-        <span className="mobile-brand"><span className="logo-tile"><Flame size={20} /></span>HeatShift</span>
-        <button className="button icon-button" type="button" aria-label={menuOpen ? "Close menu" : "Open menu"} aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}>{menuOpen ? <X size={18} /> : <Menu size={18} />}</button>
-      </div>
-      <Sidebar page={page} setPage={setPage} status={statusResource.data} health={healthResource.data} open={menuOpen} onNavigate={changePage} />
-      <main className="main-content">
-        <div className="page-content">{content}</div>
+      <Sidebar page={page} workers={workers} onNavigate={changePage} />
+      <main className={`main-content ${page === "Live Floor" ? "floor-main" : ""}`}>
+        <div className={`page-content ${page === "Live Floor" ? "floor-content" : ""}`}>{content}</div>
         <footer className="page-footer"><strong>Sample workers.</strong> Simulated from sample inputs; work/rest limits are placeholders. HeatShift is a decision-support demo, not a medical or regulatory device.</footer>
       </main>
       {toast && <div className="notice success toast" role="status"><Activity size={16} />{toast}</div>}
