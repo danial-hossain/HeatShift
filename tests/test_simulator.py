@@ -75,6 +75,25 @@ def test_table_rest_sensitivity_changes_allowed_work_slots():
     assert sum(bool(slot) for slot in less_strict) > sum(bool(slot) for slot in more_strict)
 
 
+def test_less_strict_table_never_reopens_a_stopped_station():
+    stations = [
+        {"id": "ironing", "zone": "ironing", "intensity": "heavy", "rate": 28},
+    ]
+    workers = [{"id": "worker", "skills": {"ironing": 1.0}}]
+    profile = [{"wbgt": {"ironing": 35.0}}] * 8
+
+    schedule = simulator._fixed_schedule(
+        profile,
+        stations,
+        workers,
+        {"worker": "ironing"},
+        True,
+        table_rest_strictness=0.75,
+    )
+
+    assert all(not slot for slot in schedule)
+
+
 def test_seeded_temperature_profile_is_repeatable():
     assert simulator._make_profile() == simulator._make_profile()
 

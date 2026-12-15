@@ -108,22 +108,22 @@ def _fixed_schedule(
                 ]
                 block_length = len(block_fractions)
                 base_work_fraction = min(block_fractions, default=0.0)
-                adjusted_work_fraction = min(
-                    1.0,
-                    max(
-                        0.0,
-                        1.0 - (1.0 - base_work_fraction) * table_rest_strictness,
-                    ),
+                base_allowed_slots = math.floor(
+                    block_length * base_work_fraction + 1e-9
                 )
-                allowed_slots = min(
-                    block_length,
-                    max(
-                        0,
-                        math.floor(
-                            block_length * adjusted_work_fraction + 1e-9
-                        ),
-                    ),
-                )
+                base_rest_slots = block_length - base_allowed_slots
+                if base_work_fraction == 0:
+                    allowed_slots = 0
+                elif table_rest_strictness < 1:
+                    rest_slots = math.floor(
+                        base_rest_slots * table_rest_strictness + 1e-9
+                    )
+                    allowed_slots = block_length - rest_slots
+                else:
+                    rest_slots = math.ceil(
+                        base_rest_slots * table_rest_strictness - 1e-9
+                    )
+                    allowed_slots = max(0, block_length - rest_slots)
                 phase = (
                     worker_order[worker_id] + station_order[station_id]
                 ) % block_length
@@ -633,6 +633,10 @@ def _print_table(title: str, rows: list[dict[str, Any]]) -> None:
 
 def _print_sensitivity_table(title: str, rows: list[dict[str, Any]]) -> None:
     print(title)
+    print(
+        "Strictness scales scheduled rest slots; less strict rounds rest down, "
+        "more strict rounds rest up, and zero-work stations stay stopped."
+    )
     print(
         f"{'Table-rest strictness':<25} {'Strategy':<30} "
         f"{'Safety budget (min)':>20} {'Restricted (min)':>18} "

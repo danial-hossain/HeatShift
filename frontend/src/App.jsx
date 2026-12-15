@@ -404,7 +404,7 @@ function ImpactPage({ data, error }) {
           <div className="metric-grid">{headlineRows.map((row) => <article className="metric-card" key={`${row.dataset}-${row.strategy}`}>
             <span className="eyebrow">{row.dataset} · {strategyLabels[row.strategy] || row.strategy}</span>
             <strong>{Number(row.line_output_pieces).toFixed(2)}</strong><span>line output garments</span>
-            <strong>{Number(row.unsafe_worker_minutes).toFixed(1)}</strong><span>restricted-heat worker-minutes*</span>
+            <strong>{Number(row.unsafe_worker_minutes).toFixed(1)}</strong><span>restricted-heat worker-minutes* {row.safety_budget_worker_minutes != null ? `(cap ${row.safety_budget_worker_minutes})` : row.strategy === "fixed_table_rest" ? "(baseline)" : ""}</span>
           </article>)}</div>
           <p className="muted">* These are minutes worked at stations whose placeholder work fraction is below 1.0. They measure restricted-heat exposure time and do not by themselves mean the rolling load cap was exceeded.</p>
           <p className="muted">Line output is the minimum cumulative output across serial stations, assuming zero opening WIP. WIP shifts timing; it cannot increase completed garments beyond the bottleneck station.</p>
@@ -412,7 +412,7 @@ function ImpactPage({ data, error }) {
             <tbody>{data.results.map((row) => <tr key={`${row.dataset}-${row.strategy}`}><td>{row.dataset}</td><td>{strategyLabels[row.strategy] || row.strategy}</td><td>{row.unsafe_worker_minutes}</td><td>{row.line_output_pieces}</td><td>{row.bottleneck_pieces_per_hour}</td><td>{row.optimizer_optimal_plans}</td><td>{row.optimizer_feasible_plans}</td></tr>)}</tbody></table></div>
           {data.sensitivity?.length > 0 && <section className="panel">
             <h2>Table-rest sensitivity</h2>
-            <p className="muted">Each rolling HeatShift row receives the same restricted-minute budget as its table-rest counterpart.</p>
+            <p className="muted">The strictness adjustment scales scheduled rest slots (rounded to whole slots); zero-work stations remain stopped. Each rolling HeatShift row receives the same restricted-minute budget as its table-rest counterpart.</p>
             <div className="table-scroll"><table>
               <thead><tr><th>Dataset</th><th>Table-rest limit</th><th>Strategy</th><th>Safety budget (worker-min)</th><th>Restricted (worker-min)</th><th>Line output garments</th><th>Optimal/feasible</th></tr></thead>
               <tbody>{data.sensitivity.map((row, index) => <tr key={`${row.dataset}-${row.table_rest_strictness}-${row.strategy}-${index}`}>
