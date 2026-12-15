@@ -230,7 +230,7 @@ function FloorDiagram({ stations, zones, plan, workers, method }) {
               <article className={`station-card ${station.zone === "ironing" && fraction < 1 ? "hot" : ""}`}>
                 <div className="station-top">
                   <span className="station-name">{station.id}</span>
-                  <span className={`pill ${risk}`}>{risk === "safe" ? "Safe" : titleCase(risk)}</span>
+                  <span className={`pill ${risk}`}>{risk.toUpperCase()}</span>
                 </div>
                 <div className="station-art"><StationIllustration station={station} hot={fraction < 1} /></div>
                 <div className="station-worker">
@@ -259,17 +259,34 @@ function FloorDiagram({ stations, zones, plan, workers, method }) {
 }
 
 function LiveAlert({ zones, stations, method, plan, workers, onReview }) {
-  const risk = zones?.find((zone) => {
-    const zoneStations = stations.filter((station) => station.zone === zone.zone);
-    return zoneStations.some((station) => getWorkFraction(zone.wbgt_c, station.intensity, method) < 1);
+  const stoppedIds = new Set((plan?.stopped_stations || []).map((item) => item.station_id));
+  const hasStoppedStation = stations.some((station) => {
+    const zone = zones?.find((item) => item.zone === station.zone);
+    return stoppedIds.has(station.id)
+      || (zone && getWorkFraction(zone.wbgt_c, station.intensity, method) === 0);
   });
+  if (hasStoppedStation) return null;
+  const risk = (zones || [])
+    .map((zone) => {
+      const fractions = stations
+        .filter((station) => station.zone === zone.zone)
+        .map((station) => getWorkFraction(zone.wbgt_c, station.intensity, method));
+      const fraction = fractions.length ? Math.min(...fractions) : 1;
+      return {
+        zone,
+        fraction,
+        level: fraction < 0.5 ? "DANGER" : fraction < 1 ? "CAUTION" : "SAFE",
+      };
+    })
+    .filter((item) => item.fraction < 1)
+    .sort((left, right) => left.fraction - right.fraction)[0];
   if (!risk) return null;
   const planChanges = firstSlotRationales(plan, workers);
   return (
     <div className="notice warning">
       <Flame size={21} aria-hidden="true" />
       <div>
-        <strong>{titleCase(risk.zone)} heat is {String(risk.status || "restricted").toUpperCase()} · {Number(risk.wbgt_c).toFixed(1)}°C WBGT</strong>
+        <strong>{titleCase(risk.zone.zone)} heat is {risk.level} · {Number(risk.zone.wbgt_c).toFixed(1)}°C WBGT</strong>
         <div>{planChanges[0] || "Review the proposed work/rest schedule for this zone."}</div>
       </div>
       <button className="button warning" type="button" onClick={onReview}>Review plan <ArrowRight size={15} /></button>
