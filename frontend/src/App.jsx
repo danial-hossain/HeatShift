@@ -122,6 +122,32 @@ function stationRisk(fraction) {
   return "safe";
 }
 
+function planSnapshotZone(plan, zoneName) {
+  return plan?.zone_data?.find((zone) => zone.zone === zoneName);
+}
+
+function planSnapshotText(plan, zoneName) {
+  const snapshot = planSnapshotZone(plan, zoneName);
+  if (!plan || !snapshot) return null;
+  const timestamp = plan.decision_created_at ? new Date(plan.decision_created_at) : null;
+  const time = timestamp && !Number.isNaN(timestamp.getTime())
+    ? timestamp.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false })
+    : "--:--";
+  return `From plan #${plan.plan_id ?? "—"} at ${time} · ${zoneName} ${Number(snapshot.wbgt_c).toFixed(1)}°C`;
+}
+
+function hasConditionsChanged(stations, liveZones, plan, method) {
+  if (!plan?.zone_data?.length) return false;
+  return stations.some((station) => {
+    const liveZone = liveZones.find((zone) => zone.zone === station.zone);
+    const snapshot = planSnapshotZone(plan, station.zone);
+    if (!liveZone || !snapshot || !(liveZone.online === true || liveZone.simulated === true)) return false;
+    const liveLevel = stationRisk(getWorkFraction(liveZone.wbgt_c, station.intensity, method));
+    const plannedLevel = stationRisk(getWorkFraction(snapshot.wbgt_c, station.intensity, method));
+    return liveLevel !== plannedLevel;
+  });
+}
+
 function titleCase(value = "") {
   return value ? value[0].toUpperCase() + value.slice(1) : value;
 }
@@ -182,6 +208,7 @@ function StoppedStationBanner({ station, stations, plan, workers, method }) {
   if (!station) return null;
   const wipRate = estimateWipRate(station, stations, plan, workers, method);
   const label = titleCase(station.id);
+  const provenance = plan?.plan_id ? planSnapshotText(plan, station.zone) : null;
   return (
     <div className="stopped-banner" role="alert">
       <Flame size={22} aria-hidden="true" />
@@ -190,6 +217,7 @@ function StoppedStationBanner({ station, stations, plan, workers, method }) {
         <p>WIP will build up before {station.id}.</p>
         <p>Expected WIP build-up: <b>{wipRate.toFixed(1)} garments/hour</b>.</p>
         <p>Suggested actions: add cooling/fans, move {station.id} to a cooler time.</p>
+        {provenance && <p className="plan-provenance">{provenance}</p>}
       </div>
     </div>
   );
@@ -215,12 +243,10 @@ function SensorOfflineBanner({ zone, onWhatIf }) {
   );
 }
 
-function getStoppedStation(stations, zones, method, plan) {
-  const stoppedIds = new Set((plan?.stopped_stations || []).map((item) => item.station_id));
+function getStoppedStation(stations, zones, method) {
   return stations.find((station) => {
     const zone = zones?.find((item) => item.zone === station.zone);
-    return stoppedIds.has(station.id) ||
-      (zone && getWorkFraction(zone.wbgt_c, station.intensity, method) === 0);
+    return zone && getWorkFraction(zone.wbgt_c, station.intensity, method) === 0;
   }) || null;
 }
 
@@ -239,9 +265,9 @@ function FloorDiagram({ stations, zones, plan, workers, method }) {
         {stations.map((station, index) => {
           const assignment = assignmentByStation.get(station.id);
           const zone = zones?.find((item) => item.zone === station.zone);
-          const fraction = assignment
-            ? Number(assignment.work_fraction)
-            : getWorkFraction(zone?.wbgt_c, station.intensity, method);
+          const fraction = zone
+            ? getWorkFraction(zone.wbgt_c, station.intensity, method)
+            : Number(assignment?.work_fraction ?? 1);
           const risk = stationRisk(fraction);
           const worker = assignment ? workerById.get(assignment.worker_id) : null;
           const changed = (plan?.changes || []).some((change) => change.worker_id === assignment?.worker_id);
@@ -262,6 +288,9 @@ function FloorDiagram({ stations, zones, plan, workers, method }) {
                     <small>{worker ? `${changed ? "Swap in · " : ""}${station.id} · skill ${Number(assignment.skill).toFixed(2)}` : fraction === 0 ? "WBGT above safe limit" : "No worker assigned this slot"}</small>
                   </span>
                 </div>
+                {station.id === "ironing" && planSnapshotText(plan, station.zone) && (
+                  <small className="station-plan-provenance">{planSnapshotText(plan, station.zone)}</small>
+                )}
               </article>
               {index < stations.length - 1 && <ArrowRight className="flow-arrow" size={18} aria-hidden="true" />}
             </div>
@@ -279,11 +308,9 @@ function FloorDiagram({ stations, zones, plan, workers, method }) {
 }
 
 function LiveAlert({ zones, stations, method, plan, workers, onReview }) {
-  const stoppedIds = new Set((plan?.stopped_stations || []).map((item) => item.station_id));
   const hasStoppedStation = stations.some((station) => {
     const zone = zones?.find((item) => item.zone === station.zone);
-    return stoppedIds.has(station.id)
-      || (zone && getWorkFraction(zone.wbgt_c, station.intensity, method) === 0);
+    return zone && getWorkFraction(zone.wbgt_c, station.intensity, method) === 0;
   });
   if (hasStoppedStation) return null;
   const risk = (zones || [])
@@ -310,6 +337,29 @@ function LiveAlert({ zones, stations, method, plan, workers, onReview }) {
         <div>{planChanges[0] || "Review the proposed work/rest schedule for this zone."}</div>
       </div>
       <button className="button warning" type="button" onClick={onReview}>Review plan <ArrowRight size={15} /></button>
+    </div>
+  );
+}
+
+function ConditionsChangedNotice({ changed, plan, zones, stations, method, onReview }) {
+  if (!changed) return null;
+  const ironing = zones.find((zone) => zone.zone === "ironing");
+  const ironingStation = stations.find((station) => station.zone === "ironing");
+  const liveLevel = ironing && ironingStation
+    ? stationRisk(getWorkFraction(ironing.wbgt_c, ironingStation.intensity, method)).toUpperCase()
+    : null;
+  const liveSnapshot = ironing
+    ? `Live ironing ${Number(ironing.wbgt_c).toFixed(1)}°C${liveLevel ? ` · ${liveLevel}` : ""}`
+    : null;
+  const planSnapshot = planSnapshotText(plan, "ironing");
+  return (
+    <div className="notice conditions-changed" role="status">
+      <AlertTriangle size={18} aria-hidden="true" />
+      <div>
+        <strong>Conditions changed since this plan — generate a new plan</strong>
+        <small>{[liveSnapshot, planSnapshot].filter(Boolean).join(" · ")}</small>
+      </div>
+      <button className="button" type="button" onClick={onReview}>Rotation Plan <ArrowRight size={15} /></button>
     </div>
   );
 }
@@ -390,14 +440,16 @@ function LiveFloorPage({ zones, zoneError, stations, plan, workers, method, read
       ? { ...zone, ...demoReading, online: null, simulated: true }
       : zone);
   }, [demoMode, demoReading, zones]);
-  const stopped = getStoppedStation(stations, displayedZones, method, plan);
+  const stopped = getStoppedStation(stations, displayedZones, method);
   const ironingZone = displayedZones.find((zone) => zone.zone === "ironing");
+  const conditionsChanged = hasConditionsChanged(stations, displayedZones, plan, method);
   return (
     <>
       <PageTitle eyebrow={`LIVE FLOOR · ${new Date().toLocaleDateString()}`} title="Heat across Line 3" note="Ironing telemetry is live only when its sensor is online." actions={<><label className="button"><input type="checkbox" checked={demoMode} onChange={(event) => setDemoMode(event.target.checked)} /> Demo mode</label><button className="button primary" type="button" onClick={onRefresh}><RefreshCw size={15} /> Refresh</button></>} />
       <ErrorNotice error={zoneError || demoError} />
       {demoMode && <div className="notice warning"><Activity size={16} /> SIMULATED — demo values only; no readings or decisions are saved.</div>}
       <SensorOfflineBanner zone={ironingZone} onWhatIf={onWhatIf} />
+      <ConditionsChangedNotice changed={conditionsChanged} plan={plan} zones={displayedZones} stations={stations} method={method} onReview={onReview} />
       <LiveAlert zones={displayedZones} stations={stations} method={method} plan={plan} workers={workers} onReview={onReview} />
       {stopped && <StoppedStationBanner station={stopped} stations={stations} plan={plan} workers={workers} method={method} />}
       <FloorDiagram stations={stations} zones={displayedZones} plan={plan} workers={workers} method={method} />
@@ -474,8 +526,10 @@ function SupervisorPanel({ plan, workers, stations, setPlan, onRefresh }) {
         body: JSON.stringify({ plan_id: plan.plan_id, reason, assignments }),
       });
       const entries = await onRefresh();
-      const latestPlan = entries?.[0]?.plan;
-      if (latestPlan) setPlan(latestPlan);
+      const latestEntry = entries?.[0];
+      if (latestEntry?.plan) {
+        setPlan({ ...latestEntry.plan, decision_created_at: latestEntry.created_at });
+      }
       setMessage("Override saved and recorded in History.");
     } catch (issue) { setError(issue.message); }
     finally { setBusy(false); }
@@ -508,15 +562,18 @@ function PlanPage({ plan, setPlan, stations, workers, zones, method, refreshLog,
     setBusy(true); setError(""); setMessage("");
     try {
       const result = await api("/plan", { method: "POST", headers: { "X-Admin-Key": adminKey } });
-      setPlan(result);
+      setPlan({ ...result, decision_created_at: new Date().toISOString() });
       setMessage(`Plan #${result.plan_id} proposed. Review the first slot and rationale.`);
-      await onGenerate();
+      const entries = await onGenerate();
+      const savedEntry = entries?.find((entry) => entry.id === result.plan_id);
+      if (savedEntry) {
+        setPlan({ ...result, decision_created_at: savedEntry.created_at });
+      }
     } catch (issue) { setError(issue.message); }
     finally { setBusy(false); }
   }
-  const stopped = getStoppedStation(stations, zones, method, plan);
-  const ironingZone = plan?.zone_data?.find((zone) => zone.zone === "ironing")
-    || zones?.find((zone) => zone.zone === "ironing");
+  const stopped = getStoppedStation(stations, zones, method);
+  const ironingZone = zones?.find((zone) => zone.zone === "ironing");
   const rationales = firstSlotRationales(plan, workers);
   const workerIds = new Set(workers.map((worker) => worker.id));
   const generalReasons = (plan?.why || []).filter((line) => ![...workerIds].some((id) => line.startsWith(`${id}:`)));
@@ -891,7 +948,10 @@ function App() {
   const workers = workersResource.data?.workers || [];
   const method = methodResource.data;
   const log = logResource.data || [];
-  const savedPlan = log.find((entry) => entry.status === "proposed")?.plan || log[0]?.plan || null;
+  const savedPlanEntry = log.find((entry) => entry.status === "proposed") || log[0];
+  const savedPlan = savedPlanEntry?.plan
+    ? { ...savedPlanEntry.plan, decision_created_at: savedPlanEntry.created_at }
+    : null;
   const activePlan = plan || savedPlan;
   const changePage = (next) => { setPage(next); setMenuOpen(false); };
   const refreshAll = () => setRefresh((value) => value + 1);

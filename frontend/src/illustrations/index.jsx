@@ -81,7 +81,7 @@ export function LaptopDashboard() {
 
 export function HeatGauge({ value = 0, thresholds = [], label = "WBGT" }) {
   const sorted = [...thresholds].sort((a, b) => a[0] - b[0]);
-  const low = Math.min(20, sorted[0]?.[0] ?? 24);
+  const low = Math.min(15, sorted[0]?.[0] ?? 24);
   const high = Math.max(40, (sorted.at(-1)?.[0] ?? 32) + 8);
   const boundaries = [low, ...sorted.map(([threshold]) => threshold), high]
     .filter((point, index, list) => index === 0 || point > list[index - 1]);
