@@ -1,4 +1,4 @@
-import { Coffee, Flame, MoveRight, Shirt } from "lucide-react";
+import { Coffee, Flame, Shirt } from "lucide-react";
 import { WorkerAvatar } from "../illustrations/index.jsx";
 import { buildWorkerBlocks } from "./planTimelineModel.js";
 
@@ -92,7 +92,6 @@ export default function PlanTimeline({ plan, workers = [], stations = [] }) {
                   >
                     {isRest ? <Coffee size={14} aria-hidden="true" /> : isHot ? <Flame size={14} aria-hidden="true" /> : <Shirt size={14} aria-hidden="true" />}
                     <span>{label}</span>
-                    {block.moved && <MoveRight size={12} aria-hidden="true" />}
                   </button>
                 );
               })}

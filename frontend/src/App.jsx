@@ -11,6 +11,7 @@ import {
   ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from "recharts";
 import PlanTimeline, { firstSlotRationales } from "./components/PlanTimeline.jsx";
+import { countHorizonMoves } from "./components/planTimelineModel.js";
 import {
   CloudMqtt, DatabaseCylinder, Esp32Board, HeatGauge, LaptopDashboard,
   OptimizerGear, ServerStack, StationIllustration, WorkerAvatar,
@@ -722,13 +723,49 @@ function PlanStats({ plan, workers, method }) {
     : Number(plan?.min_station_output_pieces ?? 0);
   const hours = (plan?.slots?.length || 8) * Number(method?.slot_minutes || 15) / 60;
   const swaps = firstSlotRationales(plan, workers).length;
+  const horizonMoves = countHorizonMoves(plan?.slots, workers);
   const stats = [
     { title: "Expected line output", value: `${output.toFixed(2)}`, sub: `garments in the next ${hours} hours`, icon: Shirt, tone: "safe" },
     { title: "Over heat limit", value: `${overLimitMinutes(plan, method)} min`, sub: "rolling worker heat-load windows", icon: ShieldCheck, tone: "safe" },
-    { title: "Swaps", value: `${swaps}`, sub: "workers with first-slot assignment changes", icon: RefreshCw, tone: "orange" },
+    {
+      title: "Swaps",
+      icon: RefreshCw,
+      tone: "orange",
+      pair: [
+        { value: `${swaps}`, label: "First-slot changes" },
+        { value: `${horizonMoves}`, label: `Moves in next ${hours} h (incl. rest)` },
+      ],
+    },
     { title: "Solver", value: titleCase(plan?.solver_status || "unknown"), sub: `${Number(plan?.solver_time_seconds || 0).toFixed(2)} s · OR-Tools`, icon: Cpu, tone: "blue" },
   ];
-  return <div className="stat-grid">{stats.map(({ title, value, sub, icon: Icon, tone }) => <article className="card stat-card" key={title}><span className={`stat-icon ${tone}`}><Icon size={22} /></span><span><small>{title}</small><strong>{value}</strong><small className="substat">{sub}</small></span></article>)}</div>;
+  return (
+    <div className="stat-grid">
+      {stats.map(({ title, value, sub, icon: Icon, tone, pair }) => (
+        <article className="card stat-card" key={title}>
+          <span className={`stat-icon ${tone}`}><Icon size={22} /></span>
+          {pair ? (
+            <span className="stat-body">
+              <small>{title}</small>
+              <span className="stat-pair">
+                {pair.map((item) => (
+                  <span className="stat-pair-item" key={item.label}>
+                    <strong>{item.value}</strong>
+                    <small className="substat">{item.label}</small>
+                  </span>
+                ))}
+              </span>
+            </span>
+          ) : (
+            <span className="stat-body">
+              <small>{title}</small>
+              <strong>{value}</strong>
+              <small className="substat">{sub}</small>
+            </span>
+          )}
+        </article>
+      ))}
+    </div>
+  );
 }
 
 function SupervisorPanel({ plan, workers, stations, setPlan, onRefresh }) {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildWorkerBlocks } from "./planTimelineModel.js";
+import { buildWorkerBlocks, countHorizonMoves } from "./planTimelineModel.js";
 
 function slot(stations) {
   return {
@@ -55,4 +55,18 @@ test("later moves are marked only on changed station blocks, never on rest", () 
       { stationId: "button", startIndex: 4, length: 1, moved: true },
     ],
   );
+});
+
+test("countHorizonMoves counts consecutive slot transitions across workers", () => {
+  const slots = [
+    slot({ w1: "collar", w2: "ironing", w3: null }),
+    slot({ w1: "collar", w2: null, w3: "ironing" }),
+    slot({ w1: "sleeve", w2: "collar", w3: "ironing" }),
+  ];
+
+  // w1: collar->collar (0), collar->sleeve (1)
+  // w2: ironing->null (1), null->collar (1)
+  // w3: null->ironing (1), ironing->ironing (0)
+  assert.equal(countHorizonMoves(slots, [{ id: "w1" }, { id: "w2" }, { id: "w3" }]), 4);
+  assert.equal(countHorizonMoves([], []), 0);
 });

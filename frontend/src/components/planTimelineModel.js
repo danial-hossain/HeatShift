@@ -33,3 +33,25 @@ export function buildWorkerBlocks(slots, workerId, change) {
 
   return blocks;
 }
+
+export function countHorizonMoves(slots = [], workers = []) {
+  if (!slots || slots.length < 2) return 0;
+  const workerIds = new Set(workers.map((worker) => worker.id));
+  slots.forEach((slot) => {
+    (slot.assignments || []).forEach((assignment) => {
+      if (assignment?.worker_id) workerIds.add(assignment.worker_id);
+    });
+  });
+
+  let moves = 0;
+  workerIds.forEach((workerId) => {
+    for (let index = 1; index < slots.length; index += 1) {
+      const prevStation = assignmentFor(slots, workerId, index - 1)?.station_id || null;
+      const currStation = assignmentFor(slots, workerId, index)?.station_id || null;
+      if (currStation !== prevStation) {
+        moves += 1;
+      }
+    }
+  });
+  return moves;
+}
