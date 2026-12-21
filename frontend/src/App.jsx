@@ -428,7 +428,7 @@ class TwinSceneErrorBoundary extends Component {
 
 function TwinSceneStage({
   stations, zones, plan, workers, method, readings, adminKey,
-  onAdminKeyChange, onApprove, approvalError, approvalMessage, approvalBusy,
+  onAdminKeyChange, onApprove, approvalError, approvalMessage, approvalBusy, zonesOpen,
 }) {
   const [smallScreen, setSmallScreen] = useState(
     () => window.matchMedia("(max-width: 767px)").matches,
@@ -470,6 +470,7 @@ function TwinSceneStage({
               approvalError={approvalError}
               approvalMessage={approvalMessage}
               approvalBusy={approvalBusy}
+              zonesOpen={zonesOpen}
             />
           </Suspense>
         </TwinSceneErrorBoundary>
@@ -549,7 +550,12 @@ function ZonesPanel({ zones, stations, workers, plan, method, status, health, op
           <small>{mqttConnected ? "MQTT connected" : "MQTT offline"} · {health?.status === "ok" ? `${health.database || "API"} online` : "API offline"}</small>
         </div>
       </footer>
-      <small className="zones-disclaimer">Simulated from sample inputs; work/rest limits are placeholders. HeatShift is a decision-support demo, not a medical or regulatory device.</small>
+      <small
+        className="zones-disclaimer"
+        title="Sample workers · Simulated from sample inputs; work/rest limits are placeholders. HeatShift is a decision-support demo, not a medical or regulatory device."
+      >
+        Sample workers · Demo only, placeholder work/rest limits.
+      </small>
     </aside>
   );
 }
@@ -670,6 +676,7 @@ function LiveFloorPage({ page, zones, zoneError, stations, plan, workers, method
         readings={readingsLoading ? [] : readings} adminKey={adminKey} onAdminKeyChange={setAdminKey}
         onApprove={approveSwap} approvalError={approvalError}
         approvalMessage={approvalMessage} approvalBusy={approving}
+        zonesOpen={zonesOpen}
       />
       <FloorTopbar
         page={page}
