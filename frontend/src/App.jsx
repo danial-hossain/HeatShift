@@ -7,7 +7,7 @@ import {
   WifiOff, X, Zap, Shirt,
 } from "lucide-react";
 import {
-  Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, ReferenceArea,
+  Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Legend, ReferenceArea,
   ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from "recharts";
 import PlanTimeline, { firstSlotRationales } from "./components/PlanTimeline.jsx";
@@ -1134,11 +1134,23 @@ function HistoryPage({ error, workers }) {
       && (!end || date <= new Date(end));
   });
   const byDay = Object.values(filtered.reduce((groups, entry) => {
-    const day = new Date(entry.created_at).toLocaleDateString();
-    groups[day] = groups[day] || { day, decisions: 0 };
-    groups[day].decisions += 1;
+    const date = new Date(entry.created_at);
+    const dayStart = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+    const key = Number.isNaN(dayStart) ? String(entry.created_at) : String(dayStart);
+    if (!groups[key]) {
+      groups[key] = {
+        dayStart: Number.isNaN(dayStart) ? 0 : dayStart,
+        day: Number.isNaN(dayStart) ? String(entry.created_at) : date.toLocaleDateString(),
+        proposed: 0,
+        approved: 0,
+        overridden: 0,
+      };
+    }
+    if (entry.status === "approved") groups[key].approved += 1;
+    else if (entry.status === "overridden" || entry.status === "override") groups[key].overridden += 1;
+    else groups[key].proposed += 1;
     return groups;
-  }, {}));
+  }, {})).sort((a, b) => a.dayStart - b.dayStart);
   function exportCsv() {
     const rows = [["id", "created_at", "status", "reason", "why"]];
     filtered.forEach((entry) => rows.push([entry.id, entry.created_at, entry.status, entry.reason || "", (entry.plan?.why || []).join(" | ")]));
@@ -1159,8 +1171,60 @@ function HistoryPage({ error, workers }) {
         <label className="field">From<input type="datetime-local" value={start} onChange={(event) => setStart(event.target.value)} /></label>
         <label className="field">To<input type="datetime-local" value={end} onChange={(event) => setEnd(event.target.value)} /></label>
       </div></section>
-      {byDay.length > 0 && <section className="card page-section"><div className="section-heading"><div><h2>Decisions over time</h2><p>Counts from the filtered API history.</p></div><CalendarDays size={18} /></div><div className="chart-box"><ResponsiveContainer width="100%" height="100%"><AreaChart data={byDay}><CartesianGrid stroke="var(--border)" strokeDasharray="3 4" /><XAxis dataKey="day" tick={{ fill: "var(--muted)", fontSize: 10 }} /><YAxis allowDecimals={false} tick={{ fill: "var(--muted)", fontSize: 10 }} /><Tooltip contentStyle={{ background: "var(--card-top)", border: "1px solid var(--border)", color: "var(--text)", boxShadow: "0 8px 20px rgb(15 23 42 / 12%)" }} /><Area dataKey="decisions" stroke="var(--lime)" fill="var(--safe-bg)" /></AreaChart></ResponsiveContainer></div></section>}
-      {history.loading && !entries.length ? <SkeletonGrid count={2} /> : filtered.length ? <section className="card page-section"><div className="table-wrap"><table><thead><tr><th>ID</th><th>Date</th><th>Type</th><th>Supervisor note</th><th>First-slot assignment changes</th></tr></thead><tbody>{filtered.map((entry) => <tr key={entry.id}><td>{entry.id}</td><td>{new Date(entry.created_at).toLocaleString()}</td><td>{entry.status}</td><td>{entry.reason || "—"}</td><td>{firstSlotRationales(entry.plan, workers).join(" · ") || "No worker changes"}</td></tr>)}</tbody></table></div></section> : <EmptyState>No saved history matches these filters yet.</EmptyState>}
+      {byDay.length > 0 && (
+        <section className="card page-section">
+          <div className="section-heading"><div><h2>Decisions over time</h2><p>Decisions per day by type, oldest to newest.</p></div><CalendarDays size={18} /></div>
+          <div className="chart-box">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={byDay} margin={{ top: 6, right: 16, left: 0, bottom: 4 }}>
+                <CartesianGrid stroke="var(--border)" strokeDasharray="3 4" vertical={false} />
+                <XAxis dataKey="day" tick={{ fill: "var(--muted)", fontSize: 10 }} axisLine={false} tickLine={false} />
+                <YAxis allowDecimals={false} tick={{ fill: "var(--muted)", fontSize: 10 }} axisLine={false} tickLine={false} />
+                <Tooltip contentStyle={{ background: "var(--card-top)", border: "1px solid var(--border)", borderRadius: 10, color: "var(--text)", boxShadow: "0 8px 20px rgb(15 23 42 / 12%)" }} />
+                <Legend wrapperStyle={{ fontSize: 11, color: "var(--muted)" }} />
+                <Bar dataKey="proposed" name="Proposed" stackId="decisions" fill="var(--rest)" maxBarSize={44} />
+                <Bar dataKey="approved" name="Approved" stackId="decisions" fill="var(--safe)" maxBarSize={44} />
+                <Bar dataKey="overridden" name="Override" stackId="decisions" fill="var(--danger)" maxBarSize={44} radius={[4, 4, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </section>
+      )}
+      {history.loading && !entries.length ? <SkeletonGrid count={2} /> : filtered.length ? (
+        <section className="card page-section">
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Date</th>
+                  <th>Type</th>
+                  <th>Supervisor note</th>
+                  <th>First-slot changes</th>
+                  <th>Moves in next 2 h</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filtered.map((entry) => {
+                  const firstSlot = firstSlotRationales(entry.plan, workers);
+                  const hasSlots = Boolean(entry.plan?.slots?.length);
+                  const horizonMoves = hasSlots ? countHorizonMoves(entry.plan.slots, workers) : null;
+                  return (
+                    <tr key={entry.id}>
+                      <td>{entry.id}</td>
+                      <td>{new Date(entry.created_at).toLocaleString()}</td>
+                      <td>{entry.status}</td>
+                      <td>{entry.reason || "—"}</td>
+                      <td>{firstSlot.length ? firstSlot.join(" · ") : "None"}</td>
+                      <td>{horizonMoves == null ? "—" : `${horizonMoves} (incl. rest)`}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : <EmptyState>No saved history matches these filters yet.</EmptyState>}
     </>
   );
 }
