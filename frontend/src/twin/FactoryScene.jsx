@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
-import { Html, Line, OrbitControls, PerspectiveCamera } from "@react-three/drei";
+import { OrbitControls, PerspectiveCamera } from "@react-three/drei";
 import {
-  Camera, Coffee, Flame, Layers, Minus, Play, Plus, RotateCcw, ShieldCheck,
-  Snowflake, Square, Thermometer,
+  ArrowRight, Camera, Coffee, Flame, Layers, Minus, Play, Plus, RotateCcw,
+  ShieldCheck, Snowflake, Square, Thermometer, X,
 } from "lucide-react";
 import * as THREE from "three";
 import { WorkerAvatar } from "../illustrations/index.jsx";
@@ -105,9 +105,16 @@ function Box({ size, position, color, material = {}, castShadow = true, receiveS
   );
 }
 
-function ConcreteFloor({ texture }) {
+function ConcreteFloor({ texture, onFloorClick }) {
   return (
-    <mesh rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
+    <mesh
+      rotation={[-Math.PI / 2, 0, 0]}
+      receiveShadow
+      onClick={(event) => {
+        event.stopPropagation();
+        onFloorClick?.();
+      }}
+    >
       <planeGeometry args={[80, 50]} />
       <meshStandardMaterial map={texture} roughness={0.95} />
     </mesh>
@@ -429,8 +436,34 @@ function getRestDuration(plan, workerId, slotIndex, slotMinutes) {
   return (laterAssignment + 1) * slotMinutes;
 }
 
-const DEFAULT_CAMERA_POS = [0.6, 26, 35];
-const DEFAULT_CAMERA_TARGET = [0.6, 0, 1.2];
+const DEFAULT_CAMERA_TARGET = [0.6, 0.4, 2.4];
+const CAMERA_DIR = [0, 0.609, 0.793];
+const LINE_WORLD_SPAN = 31;
+
+function computeAutoFitFraming(width, height, zonesOpen, detailOpen) {
+  const leftPanel = (zonesOpen && width >= 1219) ? 360 : 16;
+  const rightPanel = detailOpen ? 368 : 68;
+  const topSafe = 68;
+  const bottomSafe = 128;
+  const availW = Math.max(240, width - leftPanel - rightPanel);
+  const availH = Math.max(200, height - topSafe - bottomSafe);
+  const tanHalfFov = Math.tan(THREE.MathUtils.degToRad(20));
+  const distForWidth = (LINE_WORLD_SPAN * height) / (2 * tanHalfFov * availW);
+  const distForHeight = (16 * height) / (2 * tanHalfFov * availH);
+  const distance = Math.max(36, Math.min(72, Math.max(distForWidth, distForHeight)));
+  const shiftX = (leftPanel - rightPanel) / 2;
+  const shiftY = (topSafe - bottomSafe) / 2 + 28;
+  return {
+    position: [
+      DEFAULT_CAMERA_TARGET[0] + CAMERA_DIR[0] * distance,
+      DEFAULT_CAMERA_TARGET[1] + CAMERA_DIR[1] * distance,
+      DEFAULT_CAMERA_TARGET[2] + CAMERA_DIR[2] * distance,
+    ],
+    target: DEFAULT_CAMERA_TARGET,
+    offsetX: -shiftX,
+    offsetY: -shiftY,
+  };
+}
 
 function rectsOverlap(a, b) {
   return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
@@ -450,36 +483,12 @@ function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
 }
 
-function ChipOverlayProjector({ entries, zonesOpen, containerRef, chipRefs, lineRefs }) {
+function ChipOverlayProjector({ entries, containerRef, chipRefs, lineRefs }) {
   const topVec = useMemo(() => new THREE.Vector3(), []);
-  const botVec = useMemo(() => new THREE.Vector3(), []);
 
   useFrame(({ camera, size }) => {
     const container = containerRef.current;
     if (!container || !size.width || !size.height) return;
-    const containerRect = container.getBoundingClientRect();
-    const toLocalRect = (selector, pad) => {
-      const el = container.querySelector(selector);
-      if (!el) return null;
-      const r = el.getBoundingClientRect();
-      if (!r.width || !r.height) return null;
-      return {
-        left: r.left - containerRect.left - pad,
-        right: r.right - containerRect.left + pad,
-        top: r.top - containerRect.top - pad,
-        bottom: r.bottom - containerRect.top + pad,
-      };
-    };
-
-    const alertRect = toLocalRect(".twin-alert-card", 10);
-    const legendRect = toLocalRect(".twin-heat-legend", 8);
-    const toolsRect = toLocalRect(".twin-tools", 8);
-    const bottomDockRect = toLocalRect(".twin-bottom-dock", 8);
-
-    const leftSafe = (zonesOpen && size.width >= 1219) ? 360 : 16;
-    const rightSafe = toolsRect ? Math.min(size.width - 16, toolsRect.left) : size.width - 72;
-    const topSafe = 74;
-    const bottomSafe = bottomDockRect ? Math.min(size.height - 16, bottomDockRect.top) : size.height - 142;
 
     const placed = [];
 
@@ -489,70 +498,39 @@ function ChipOverlayProjector({ entries, zonesOpen, containerRef, chipRefs, line
       if (!el) return;
 
       topVec.set(entry.position[0], 2.25, entry.position[2] + 1.2).project(camera);
-      botVec.set(entry.position[0], 0.25, entry.position[2] + 1.2).project(camera);
 
-      if (topVec.z > 1) {
+      const sx = (topVec.x * 0.5 + 0.5) * size.width;
+      const sy = (-topVec.y * 0.5 + 0.5) * size.height;
+      const w = el.offsetWidth || 156;
+      const h = el.offsetHeight || 48;
+
+      const outOfViewport = topVec.z > 1
+        || sx < -w / 2 || sx > size.width + w / 2
+        || sy < -h || sy > size.height + h;
+
+      if (outOfViewport) {
         el.style.opacity = "0";
         el.style.pointerEvents = "none";
         if (line) line.setAttribute("opacity", "0");
         return;
       }
 
-      const sxTop = (topVec.x * 0.5 + 0.5) * size.width;
-      const syTop = (-topVec.y * 0.5 + 0.5) * size.height;
-      const sxBot = (botVec.x * 0.5 + 0.5) * size.width;
-      const syBot = (-botVec.y * 0.5 + 0.5) * size.height;
+      const cx = clamp(sx, w / 2 + 8, size.width - w / 2 - 8);
+      const baseOffset = entry.index % 2 === 0 ? 44 : 96;
+      let cy = clamp(sy - baseOffset, h / 2 + 64, size.height - h / 2 - 12);
 
-      const w = el.offsetWidth || 168;
-      const h = el.offsetHeight || 54;
-
-      let cx = clamp(sxTop, leftSafe + w / 2, rightSafe - w / 2);
-      const baseOffset = entry.index % 2 === 0 ? 48 : 106;
-      let cy = clamp(syTop - baseOffset, topSafe + h / 2, bottomSafe - h / 2);
-      let isBelow = false;
-
-      if (alertRect && rectsOverlap(makeRect(cx, cy, w, h, 4), alertRect)) {
-        isBelow = true;
-        cy = clamp(syBot + 46, topSafe + h / 2, bottomSafe - h / 2);
-        if (rectsOverlap(makeRect(cx, cy, w, h, 4), alertRect)) {
-          cy = clamp(alertRect.bottom + h / 2 + 10, topSafe + h / 2, bottomSafe - h / 2);
-        }
-      }
-
-      if (legendRect && rectsOverlap(makeRect(cx, cy, w, h, 4), legendRect)) {
-        const belowLegend = clamp(legendRect.bottom + h / 2 + 8, topSafe + h / 2, bottomSafe - h / 2);
-        if (!alertRect || !rectsOverlap(makeRect(cx, belowLegend, w, h, 4), alertRect)) {
-          cy = belowLegend;
-        } else {
-          isBelow = true;
-          cy = clamp(syBot + 46, topSafe + h / 2, bottomSafe - h / 2);
-        }
-      }
-
-      for (let attempt = 0; attempt < 6; attempt += 1) {
+      for (let attempt = 0; attempt < 5; attempt += 1) {
         const rect = makeRect(cx, cy, w, h, 4);
         const blocker = placed.find((other) => rectsOverlap(rect, other));
         if (!blocker) break;
-        if (!isBelow) {
-          const higher = blocker.top - h / 2 - 6;
-          if (higher >= topSafe + h / 2 && (!alertRect || !rectsOverlap(makeRect(cx, higher, w, h, 4), alertRect))) {
-            cy = higher;
-          } else {
-            isBelow = true;
-            cy = clamp(syBot + 46, topSafe + h / 2, bottomSafe - h / 2);
-          }
+        const higher = blocker.top - h / 2 - 6;
+        if (higher >= h / 2 + 64) {
+          cy = higher;
         } else {
-          const lower = blocker.bottom + h / 2 + 6;
-          if (lower <= bottomSafe - h / 2) {
-            cy = lower;
-          } else {
-            cx = clamp(cx + (attempt % 2 === 0 ? 26 : -26), leftSafe + w / 2, rightSafe - w / 2);
-          }
+          cy = clamp(blocker.bottom + h / 2 + 6, h / 2 + 64, size.height - h / 2 - 12);
         }
       }
 
-      cx = clamp(cx, leftSafe + w / 2, rightSafe - w / 2);
-      cy = clamp(cy, topSafe + h / 2, bottomSafe - h / 2);
       placed.push(makeRect(cx, cy, w, h, 4));
 
       el.style.transform = `translate3d(${cx.toFixed(1)}px, ${cy.toFixed(1)}px, 0) translate(-50%, -50%)`;
@@ -560,13 +538,10 @@ function ChipOverlayProjector({ entries, zonesOpen, containerRef, chipRefs, line
       el.style.pointerEvents = "auto";
 
       if (line) {
-        const anchorX = isBelow ? sxBot : sxTop;
-        const anchorY = isBelow ? syBot : syTop;
-        const targetY = isBelow ? cy - h / 2 : cy + h / 2;
-        line.setAttribute("x1", anchorX.toFixed(1));
-        line.setAttribute("y1", anchorY.toFixed(1));
+        line.setAttribute("x1", sx.toFixed(1));
+        line.setAttribute("y1", sy.toFixed(1));
         line.setAttribute("x2", cx.toFixed(1));
-        line.setAttribute("y2", targetY.toFixed(1));
+        line.setAttribute("y2", (cy + h / 2).toFixed(1));
         line.setAttribute("opacity", "0.65");
       }
     });
@@ -575,12 +550,14 @@ function ChipOverlayProjector({ entries, zonesOpen, containerRef, chipRefs, line
   return null;
 }
 
-function StationAlertCard({
-  station, position, zone, worker, nextWorker, status, method, readings, plan,
-  slotIndex, slotMinutes, now, adminKey, onAdminKeyChange, onApprove, approvalError,
-  approvalMessage, approvalBusy,
+function StationDetailDrawer({
+  station, zone, worker, nextWorker, status, method, readings, plan,
+  slotIndex, slotMinutes, now, onClose, onReviewPlan,
 }) {
   const [whyOpen, setWhyOpen] = useState(false);
+  useEffect(() => {
+    setWhyOpen(false);
+  }, [station?.id]);
   if (!station || !zone) return null;
   const fraction = getWorkFraction(zone, station.intensity, method) || 0;
   const thresholds = method?.work_rest_table?.[station.intensity] || [];
@@ -589,95 +566,90 @@ function StationAlertCard({
   const countdown = getPlanCountdown(plan, slotMinutes, now);
   const countdownProgress = getPlanCountdownProgress(plan, slotMinutes, now);
   const isOffline = zone.online !== true && zone.simulated !== true;
+  const isIroning = station.zone === "ironing" || station.id === "ironing";
   return (
-    <group>
-      <Line points={[[position[0], 2.4, position[2] + 1.2], [position[0], 5.6, position[2] - 0.8]]} color="#f97316" dashed dashSize={0.12} gapSize={0.08} lineWidth={1} transparent opacity={0.7} />
-      <Html position={[position[0], 5.6, position[2] - 0.8]} center zIndexRange={[40, 0]}>
-        <article className={`twin-alert-card ${status}`}>
-          <header className="twin-alert-heading">
-            <span className="twin-flame"><Flame size={18} /></span>
-            <span><strong>{stationLabel(station)}</strong><small>{isOffline ? "SENSOR OFFLINE" : zone.simulated ? "SIMULATED" : "LIVE · ESP32 SENSOR"}</small></span>
-            <b className={`twin-status-pill ${status}`}>{status.toUpperCase()}</b>
-          </header>
-          {isOffline && <p className="twin-offline-note">Live sensor is stale or offline. The fail-safe station status is shown.</p>}
-          <div className="twin-risk-row">
-            <RiskRing value={zone.wbgt_c} thresholds={thresholds} status={status} />
-            <div className="twin-risk-detail">
-                <small>WBGT · last 60 min</small>
-              <Sparkline readings={readings} />
-              <div><strong>{fraction > 0 ? `${Math.round(fraction * 60)}/${Math.round((1 - fraction) * 60)}` : "STOPPED"}</strong><span> work/rest min · </span><strong>{rate.toFixed(1)}</strong><span> pcs/h</span></div>
+    <aside className={`twin-detail-drawer ${status}`} aria-label={`${stationLabel(station)} details`}>
+      <header className="twin-alert-heading">
+        <span className={`twin-flame ${status}`}><Flame size={18} /></span>
+        <span>
+          <strong>{stationLabel(station)}</strong>
+          <small>{isOffline ? "SENSOR OFFLINE" : zone.simulated ? "SIMULATED" : "LIVE · ESP32 SENSOR"}</small>
+        </span>
+        <b className={`twin-status-pill ${status}`}>{status.toUpperCase()}</b>
+        <button type="button" className="twin-drawer-close" aria-label="Close station details" onClick={onClose}>
+          <X size={16} />
+        </button>
+      </header>
+      <div className="twin-detail-body">
+        {isOffline && <p className="twin-offline-note">Live sensor is stale or offline. The fail-safe station status is shown.</p>}
+        <div className="twin-risk-row">
+          <RiskRing value={zone.wbgt_c} thresholds={thresholds} status={status} />
+          <div className="twin-risk-detail">
+            {isIroning ? (
+              <>
+                <small className="twin-risk-label">WBGT · last 60 min</small>
+                <Sparkline readings={readings} />
+              </>
+            ) : (
+              <small className="twin-risk-label">{`${stationLabel({ id: station.zone })} zone WBGT. Zone reading is simulated from sample profile.`}</small>
+            )}
+            <div>
+              {fraction <= 0 ? (
+                <strong>STOPPED</strong>
+              ) : status === "safe" && fraction >= 1 ? (
+                <strong>No rest needed (safe)</strong>
+              ) : (
+                <><strong>{`${Math.round(fraction * 60)}/${Math.round((1 - fraction) * 60)}`}</strong><span> work/rest min</span></>
+              )}
+              <span> · </span>
+              <strong>{rate.toFixed(1)}</strong>
+              <span> pcs/h</span>
             </div>
           </div>
-          <div className="twin-swap-row">
-            <span className="twin-swap-person">
-              {worker ? <WorkerAvatar id={worker.id} name={worker.display_name || worker.id} size={38} /> : <span className="twin-empty-avatar">?</span>}
-              <strong>{worker?.display_name || worker?.id || "No worker"}</strong>
-            </span>
-            <span className="twin-swap-arrow">→</span>
-            <span className="twin-swap-person">
-              {nextWorker ? <WorkerAvatar id={nextWorker.id} name={nextWorker.display_name || nextWorker.id} size={38} /> : <span className="twin-empty-avatar">—</span>}
-              <strong>{nextWorker?.display_name || nextWorker?.id || "No next worker"}</strong>
-            </span>
-            <span className="twin-countdown" style={{ "--countdown-progress": `${countdownProgress * 360}deg` }}><b>{countdown}</b><small>next slot</small></span>
-          </div>
-          {approvalError && <p className="twin-action-error" role="alert">{approvalError}</p>}
-          {approvalMessage && <p className="twin-action-success" role="status">{approvalMessage}</p>}
-          {approvalBusy && <p className="twin-muted" role="status">Approval in progress…</p>}
-          <label className="twin-admin-key">Admin key
-            <input type="password" autoComplete="current-password" value={adminKey} onChange={(event) => onAdminKeyChange(event.target.value)} placeholder="Enter for this session" />
-          </label>
-          <div className="twin-alert-actions">
-            <button type="button" className="twin-approve-button" onClick={onApprove} disabled={!adminKey || !plan?.plan_id || slotIndex !== 0 || approvalBusy} title={slotIndex === 0 ? "Approve the proposed first-slot assignment" : "Preview the first slot to approve its assignments"}><ShieldCheck size={14} /> {approvalBusy ? "Approving…" : "Approve swap"}</button>
-            <button type="button" className="twin-why-button" aria-expanded={whyOpen} onClick={() => setWhyOpen((value) => !value)}>Why?</button>
-          </div>
-          {whyOpen && <div className="twin-why-content">{(plan?.why || []).length ? plan.why.map((reason, index) => <p key={`${index}-${reason}`}>{reason}</p>) : <p>No plan rationale is available yet.</p>}</div>}
-        </article>
-      </Html>
-    </group>
+        </div>
+        <div className="twin-swap-row">
+          <span className="twin-swap-person">
+            {worker ? <WorkerAvatar id={worker.id} name={worker.display_name || worker.id} size={36} /> : <span className="twin-empty-avatar">?</span>}
+            <strong>{worker?.display_name || worker?.id || "No worker"}</strong>
+          </span>
+          <span className="twin-swap-arrow">→</span>
+          <span className="twin-swap-person">
+            {nextWorker ? <WorkerAvatar id={nextWorker.id} name={nextWorker.display_name || nextWorker.id} size={36} /> : <span className="twin-empty-avatar">—</span>}
+            <strong>{nextWorker?.display_name || nextWorker?.id || "No next worker"}</strong>
+          </span>
+          <span className="twin-countdown" style={{ "--countdown-progress": `${countdownProgress * 360}deg` }}><b>{countdown}</b><small>next slot</small></span>
+        </div>
+        <div className="twin-alert-actions">
+          <button type="button" className="twin-why-button" aria-expanded={whyOpen} onClick={() => setWhyOpen((value) => !value)}>Why?</button>
+          <button type="button" className="twin-review-link" onClick={onReviewPlan}>Review in Rotation plan <ArrowRight size={13} /></button>
+        </div>
+        {whyOpen && <div className="twin-why-content">{(plan?.why || []).length ? plan.why.map((reason, index) => <p key={`${index}-${reason}`}>{reason}</p>) : <p>No plan rationale is available yet.</p>}</div>}
+        <p className="twin-muted twin-honesty-note">Sample workers · Placeholder work/rest limits. Decision-support demo only.</p>
+      </div>
+    </aside>
   );
 }
 
-function RestRoomCard({ position, workers, plan, slotIndex, slotMinutes }) {
+function RestRoomCard({ workers, plan, slotIndex, slotMinutes }) {
   if (!workers.length) return null;
-  const chipEntries = positions
-    .map((entry, index) => ({
-      ...entry,
-      index,
-      zone: zoneByName.get(entry.station.zone),
-      status: stationStatus(entry.station),
-    }))
-    .filter((entry) => entry.zone && entry.status !== "unknown" && entry.station.id !== alertEntry?.station?.id);
-
   return (
-    <>
-      <ChipOverlayProjector
-        entries={chipEntries}
-        zonesOpen={zonesOpen}
-        containerRef={containerRef}
-        chipRefs={chipRefs}
-        lineRefs={lineRefs}
-      />
-      <Line points={[[position[0], 2.2, position[2]], [position[0] + 2.6, 2.8, position[2] + 1.2]]} color="#334155" dashed dashSize={0.12} gapSize={0.08} lineWidth={1} transparent opacity={0.65} />
-      <Html position={[position[0] + 2.6, 2.8, position[2] + 1.2]} center zIndexRange={[20, 0]}>
-        <section className="twin-rest-card">
-          <header><Snowflake size={20} /><div><strong>Cool rest room</strong><small>SIMULATED · paid rest</small></div></header>
-          <div className="twin-rest-workers">
-            {workers.map((worker) => {
-              const remaining = getRestDuration(plan, worker.id, slotIndex, slotMinutes);
-              const restHorizon = Math.max(1, (plan?.slots?.length || 1) - slotIndex - 1) * slotMinutes;
-              const progress = remaining == null ? 0 : Math.max(0, Math.min(1, remaining / restHorizon));
-              return (
-                <div className="twin-rest-worker" key={worker.id}>
-                  <span className="twin-rest-ring" style={{ "--rest-progress": `${progress * 360}deg` }}><WorkerAvatar id={worker.id} name={worker.display_name || worker.id} size={38} /></span>
-                  <strong>{worker.display_name || worker.id}</strong>
-                  <small>{remaining == null ? "Rest through horizon" : `${remaining} min left`}</small>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      </Html>
-    </>
+    <section className="twin-rest-card" aria-label="Cool rest room">
+      <header><Snowflake size={16} /><div><strong>Cool rest room</strong><small>SIMULATED · paid rest</small></div></header>
+      <div className="twin-rest-workers">
+        {workers.map((worker) => {
+          const remaining = getRestDuration(plan, worker.id, slotIndex, slotMinutes);
+          const restHorizon = Math.max(1, (plan?.slots?.length || 1) - slotIndex - 1) * slotMinutes;
+          const progress = remaining == null ? 0 : Math.max(0, Math.min(1, remaining / restHorizon));
+          return (
+            <div className="twin-rest-worker" key={worker.id}>
+              <span className="twin-rest-ring" style={{ "--rest-progress": `${progress * 360}deg` }}><WorkerAvatar id={worker.id} name={worker.display_name || worker.id} size={36} /></span>
+              <strong>{worker.display_name || worker.id}</strong>
+              <small>{remaining == null ? "Rest through horizon" : `${remaining} min left`}</small>
+            </div>
+          );
+        })}
+      </div>
+    </section>
   );
 }
 
@@ -688,10 +660,8 @@ function SewingAndPress({ position, isIroning, hot }) {
 }
 
 function SceneContents({
-  stations, zones, workers, plan, method, onStationSelect, heatOverlay,
-  previewSlot, showArchitecture, readings, slotMinutes, now, adminKey,
-  onAdminKeyChange, onApprove, approvalError, approvalMessage, approvalBusy,
-  zonesOpen, containerRef, chipRefs, lineRefs,
+  stations, zones, workers, plan, method, onStationSelect, onFloorClick, heatOverlay,
+  previewSlot, showArchitecture, containerRef, chipRefs, lineRefs,
 }) {
   const floorTexture = useMemo(makeConcreteTexture, []);
   const glowTexture = useMemo(makeGlowTexture, []);
@@ -714,17 +684,6 @@ function SceneContents({
   }));
   const zoneByName = new Map(zones.map((zone) => [zone.zone, zone]));
   const stationStatus = (station) => getStationStatus(station, zoneByName.get(station.zone), method);
-  const statusRank = { unknown: 0, safe: 1, caution: 2, danger: 3, stopped: 4 };
-  const alertEntry = positions
-    .map((entry) => ({ ...entry, status: stationStatus(entry.station) }))
-    .filter((entry) => entry.status !== "safe" && entry.status !== "unknown")
-    .sort((left, right) => statusRank[right.status] - statusRank[left.status])[0];
-  const alertAssignment = alertEntry
-    ? getSlotAssignment(plan, slotIndex, alertEntry.station.id)
-    : null;
-  const nextAssignment = alertEntry
-    ? getSlotAssignment(plan, slotIndex + 1, alertEntry.station.id)
-    : null;
   const restWorkers = [...restingIds].map((id) => workerById.get(id)).filter(Boolean);
   const restPositions = new Map(restWorkers.map((worker, index) => [
     worker.id, [-9.5 - 1.8 + index * 1.15, 0, 8.6],
@@ -753,18 +712,17 @@ function SceneContents({
       zone: zoneByName.get(entry.station.zone),
       status: stationStatus(entry.station),
     }))
-    .filter((entry) => entry.zone && entry.status !== "unknown" && entry.station.id !== alertEntry?.station?.id);
+    .filter((entry) => entry.zone && entry.status !== "unknown");
 
   return (
     <>
       <ChipOverlayProjector
         entries={chipEntries}
-        zonesOpen={zonesOpen}
         containerRef={containerRef}
         chipRefs={chipRefs}
         lineRefs={lineRefs}
       />
-      <fog attach="fog" args={["#d9dee5", 45, 95]} />
+      <fog attach="fog" args={["#d9dee5", 45, 110]} />
       <color attach="background" args={["#d9dee5"]} />
       <hemisphereLight args={["#ffffff", "#8a8f96", 1.1]} />
       <directionalLight
@@ -778,7 +736,7 @@ function SceneContents({
         shadow-camera-top={20}
         shadow-camera-bottom={-20}
       />
-      <ConcreteFloor texture={floorTexture} />
+      <ConcreteFloor texture={floorTexture} onFloorClick={onFloorClick} />
       {showArchitecture && <BackWall />}
       {showArchitecture && <FabricShelves />}
       <LineConveyor />
@@ -808,47 +766,45 @@ function SceneContents({
       })}
       <RestRoom />
       <Trolleys />
-      {workerPositions.map(({ worker, position, resting, rotation }) => (
+      {workerPositions.map(({ worker, position, rotation }) => (
         <WorkerModel key={worker.id} worker={worker} position={position} rotation={rotation} />
       ))}
-      {restWorkers.length > 0 && <RestRoomCard position={[-9.5, 0, 8.2]} workers={restWorkers} plan={plan} slotIndex={slotIndex} slotMinutes={slotMinutes} />}
-      {alertEntry && (
-        <StationAlertCard
-          station={alertEntry.station}
-          position={alertEntry.position}
-          zone={zoneByName.get(alertEntry.station.zone)}
-          worker={alertAssignment ? workerById.get(alertAssignment.worker_id) : null}
-          nextWorker={nextAssignment ? workerById.get(nextAssignment.worker_id) : null}
-          status={alertEntry.status}
-          method={method}
-          readings={readings}
-          plan={plan}
-          slotIndex={slotIndex}
-          slotMinutes={slotMinutes}
-          now={now}
-          adminKey={adminKey}
-          onAdminKeyChange={onAdminKeyChange}
-          onApprove={onApprove}
-          approvalError={approvalError}
-          approvalMessage={approvalMessage}
-          approvalBusy={approvalBusy}
-        />
-      )}
     </>
   );
 }
 
-function CameraControlBridge({ onReady }) {
+function CameraRig({ zonesOpen, detailOpen, onReady }) {
+  const { camera, size } = useThree();
   const controls = useRef(null);
+
+  const applyAutoFit = useCallback(() => {
+    const framing = computeAutoFitFraming(size.width, size.height, zonesOpen, detailOpen);
+    camera.position.set(...framing.position);
+    camera.lookAt(...framing.target);
+    camera.setViewOffset(
+      size.width,
+      size.height,
+      framing.offsetX,
+      framing.offsetY,
+      size.width,
+      size.height,
+    );
+    camera.updateProjectionMatrix();
+    if (controls.current) {
+      controls.current.target.set(...framing.target);
+      controls.current.update();
+    }
+  }, [camera, size.width, size.height, zonesOpen, detailOpen]);
+
+  useLayoutEffect(() => {
+    applyAutoFit();
+  }, [applyAutoFit]);
+
   useEffect(() => {
     const activeControls = controls.current;
     if (!activeControls) return undefined;
     onReady({
-      reset() {
-        activeControls.target.set(...DEFAULT_CAMERA_TARGET);
-        activeControls.object.position.set(...DEFAULT_CAMERA_POS);
-        activeControls.update();
-      },
+      reset: applyAutoFit,
       zoom(factor) {
         const offset = activeControls.object.position.clone().sub(activeControls.target).multiplyScalar(factor);
         activeControls.object.position.copy(activeControls.target).add(offset);
@@ -856,7 +812,8 @@ function CameraControlBridge({ onReady }) {
       },
     });
     return () => onReady(null);
-  }, [onReady]);
+  }, [onReady, applyAutoFit]);
+
   return (
     <OrbitControls
       ref={controls}
@@ -867,30 +824,9 @@ function CameraControlBridge({ onReady }) {
       minPolarAngle={Math.PI / 5}
       maxPolarAngle={Math.PI / 2.15}
       minDistance={18}
-      maxDistance={64}
+      maxDistance={85}
     />
   );
-}
-
-function ReferenceFraming({ zonesOpen }) {
-  const { camera, size } = useThree();
-  useLayoutEffect(() => {
-    camera.position.set(...DEFAULT_CAMERA_POS);
-    camera.lookAt(...DEFAULT_CAMERA_TARGET);
-    const leftPanel = (zonesOpen && size.width >= 1219) ? 360 : 16;
-    const rightMargin = 72;
-    const shiftRightPx = (leftPanel - rightMargin) / 2;
-    camera.setViewOffset(
-      size.width,
-      size.height,
-      -shiftRightPx,
-      -24,
-      size.width,
-      size.height,
-    );
-    camera.updateProjectionMatrix();
-  }, [camera, size.width, size.height, zonesOpen]);
-  return null;
 }
 
 function PlanPlayback({ plan, workers, station, slotIndex, onSlotChange, playing, onToggle, speed, onSpeedChange, slotMinutes }) {
@@ -916,30 +852,32 @@ function PlanPlayback({ plan, workers, station, slotIndex, onSlotChange, playing
         </div>
       </header>
       {slots.length ? (
-        <div className="twin-play-track">
-          <div className="twin-now-marker" style={{ left: `${((slotIndex + 0.5) / slots.length) * 100}%` }}><b>NOW</b></div>
-          <div className="twin-play-slots">
-            {slots.map((slot, index) => {
-              const assignment = slot.assignments?.find((item) => item.station_id === station?.id);
-              const worker = assignment && workerById.get(assignment.worker_id);
-              const status = !assignment ? "rest" : Number(assignment.work_fraction) < 0.5 ? "danger" : Number(assignment.work_fraction) < 1 ? "caution" : "safe";
-              const workerLabel = worker?.display_name || worker?.id || "Paid rest";
-              const tooltip = `${timeForSlot(index)} · ${workerLabel}${worker ? ` (${status})` : ""}`;
-              return (
-                <button
-                  type="button"
-                  key={slot.slot ?? index}
-                  className={`twin-play-slot ${status} ${index === slotIndex ? "current" : ""}`}
-                  onClick={() => onSlotChange(index)}
-                  title={tooltip}
-                  aria-label={tooltip}
-                >
-                  {worker ? <WorkerAvatar id={worker.id} name={workerLabel} size={28} /> : <Coffee size={15} aria-hidden="true" />}
-                </button>
-              );
-            })}
+        <div className="twin-play-scroll">
+          <div className="twin-play-track">
+            <div className="twin-now-marker" style={{ left: `${((slotIndex + 0.5) / slots.length) * 100}%` }}><b>NOW</b></div>
+            <div className="twin-play-slots">
+              {slots.map((slot, index) => {
+                const assignment = slot.assignments?.find((item) => item.station_id === station?.id);
+                const worker = assignment && workerById.get(assignment.worker_id);
+                const status = !assignment ? "rest" : Number(assignment.work_fraction) < 0.5 ? "danger" : Number(assignment.work_fraction) < 1 ? "caution" : "safe";
+                const workerLabel = worker?.display_name || worker?.id || "Paid rest";
+                const tooltip = `${timeForSlot(index)} · ${workerLabel}${worker ? ` (${status})` : ""}`;
+                return (
+                  <button
+                    type="button"
+                    key={slot.slot ?? index}
+                    className={`twin-play-slot ${status} ${index === slotIndex ? "current" : ""}`}
+                    onClick={() => onSlotChange(index)}
+                    title={tooltip}
+                    aria-label={tooltip}
+                  >
+                    {worker ? <WorkerAvatar id={worker.id} name={workerLabel} size={28} /> : <Coffee size={15} aria-hidden="true" />}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="twin-time-ticks">{slots.map((slot, index) => <span key={slot.slot ?? index}>{timeForSlot(index)}</span>)}</div>
           </div>
-          <div className="twin-time-ticks">{slots.map((slot, index) => <span key={slot.slot ?? index}>{timeForSlot(index)}</span>)}</div>
         </div>
       ) : <p className="twin-muted">Generate a plan to preview station coverage.</p>}
     </section>
@@ -995,8 +933,7 @@ function SelectedStationPanel({ station, zone, worker, status, onClose }) {
 
 export default function FactoryScene({
   stations = [], zones = [], workers = [], fallback = null, plan, method, readings = [],
-  adminKey = "", onAdminKeyChange = () => {}, onApprove = () => {},
-  approvalError = "", approvalMessage = "", approvalBusy = false, zonesOpen = true,
+  zonesOpen = true, onDetailOpenChange = () => {}, onReviewPlan = () => {},
 }) {
   const container = useRef(null);
   const chipRefs = useRef(new Map());
@@ -1049,6 +986,14 @@ export default function FactoryScene({
     setPreviewSlot(0);
     setPlaying(false);
   }, [plan?.plan_id]);
+  useEffect(() => {
+    if (!selectedStationId) return undefined;
+    const onKeyDown = (event) => {
+      if (event.key === "Escape") setSelectedStationId(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [selectedStationId]);
 
   function downloadScreenshot() {
     const canvas = container.current?.querySelector("canvas");
@@ -1068,15 +1013,13 @@ export default function FactoryScene({
     }
   }
 
-  const currentAssignment = alertStation ? getSlotAssignment(plan, slotIndex, alertStation.id) : null;
-  const currentWorker = currentAssignment && workers.find((worker) => worker.id === currentAssignment.worker_id);
-  const nextAssignment = alertStation ? getSlotAssignment(plan, slotIndex + 1, alertStation.id) : null;
-  const nextWorker = nextAssignment && workers.find((worker) => worker.id === nextAssignment.worker_id);
+  const selectedNextAssignment = selectedStation ? getSlotAssignment(plan, slotIndex + 1, selectedStation.id) : null;
+  const selectedNextWorker = selectedNextAssignment && workers.find((worker) => worker.id === selectedNextAssignment.worker_id);
   const restingIds = currentSlot?.rest || workers
     .filter((worker) => worker.current_status === "resting" || !worker.current_station)
     .map((worker) => worker.id);
   const restWorkers = restingIds.map((id) => workers.find((worker) => worker.id === id)).filter(Boolean);
-  const playbackStation = alertStation || stations.find((station) => station.id === "ironing") || stations[0];
+  const playbackStation = selectedStation || alertStation || stations.find((station) => station.id === "ironing") || stations[0];
 
   const workerById = new Map(workers.map((worker) => [worker.id, worker]));
   const slotAssignmentsByStation = new Map();
@@ -1093,21 +1036,26 @@ export default function FactoryScene({
       zone: zoneByName.get(station.zone),
       status: getStationStatus(station, zoneByName.get(station.zone), method),
     }))
-    .filter((item) => item.zone && item.status !== "unknown" && item.station.id !== alertStation?.id);
+    .filter((item) => item.zone && item.status !== "unknown");
+  const detailOpen = Boolean(selectedStation && selectedZone);
+  useEffect(() => {
+    onDetailOpenChange(detailOpen);
+    return () => onDetailOpenChange(false);
+  }, [detailOpen, onDetailOpenChange]);
 
   return (
-    <div className={`factory-scene ${zonesOpen ? "zones-open" : ""}`} ref={container}>
+    <div className={`factory-scene ${zonesOpen ? "zones-open" : ""} ${detailOpen ? "detail-open" : ""}`} ref={container}>
       <Canvas
         shadows
         dpr={[1, 1.5]}
         gl={{ antialias: true, preserveDrawingBuffer: true, powerPreference: "low-power" }}
-        camera={{ position: DEFAULT_CAMERA_POS, fov: 40, near: 0.1, far: 300 }}
+        camera={{ position: [0.6, 26, 35], fov: 40, near: 0.1, far: 300 }}
         fallback={fallback}
+        onPointerMissed={() => setSelectedStationId(null)}
         aria-label="Interactive 3D garment factory digital twin"
       >
-        <PerspectiveCamera makeDefault position={DEFAULT_CAMERA_POS} fov={40} near={0.1} far={300} />
-        <ReferenceFraming zonesOpen={zonesOpen} />
-        <CameraControlBridge onReady={onControlsReady} />
+        <PerspectiveCamera makeDefault position={[0.6, 26, 35]} fov={40} near={0.1} far={300} />
+        <CameraRig zonesOpen={zonesOpen} detailOpen={detailOpen} onReady={onControlsReady} />
         <SceneContents
           stations={stations}
           zones={zones}
@@ -1116,18 +1064,9 @@ export default function FactoryScene({
           method={method}
           previewSlot={slotIndex}
           onStationSelect={setSelectedStationId}
+          onFloorClick={() => setSelectedStationId(null)}
           heatOverlay={heatOverlay}
           showArchitecture={showArchitecture}
-          readings={readings}
-          slotMinutes={slotMinutes}
-          now={now}
-          adminKey={adminKey}
-          onAdminKeyChange={onAdminKeyChange}
-          onApprove={onApprove}
-          approvalError={approvalError}
-          approvalMessage={approvalMessage}
-          approvalBusy={approvalBusy}
-          zonesOpen={zonesOpen}
           containerRef={container}
           chipRefs={chipRefs}
           lineRefs={lineRefs}
@@ -1160,8 +1099,8 @@ export default function FactoryScene({
                 if (el) chipRefs.current.set(station.id, el);
                 else chipRefs.current.delete(station.id);
               }}
-              className={`twin-station-chip ${status}`}
-              onClick={() => setSelectedStationId(station.id)}
+              className={`twin-station-chip ${status} ${selectedStationId === station.id ? "selected" : ""}`}
+              onClick={() => setSelectedStationId((current) => (current === station.id ? null : station.id))}
             >
               <span className="twin-avatar-wrap">
                 {worker ? <WorkerAvatar id={worker.id} name={worker.display_name || worker.id} size={32} /> : <span className="twin-empty-avatar">?</span>}
@@ -1184,8 +1123,28 @@ export default function FactoryScene({
         onScreenshot={downloadScreenshot}
         screenshotError={screenshotError}
       />
+      {detailOpen && (
+        <StationDetailDrawer
+          station={selectedStation}
+          zone={selectedZone}
+          worker={selectedWorker}
+          nextWorker={selectedNextWorker}
+          status={selectedStatus}
+          method={method}
+          readings={readings}
+          plan={plan}
+          slotIndex={slotIndex}
+          slotMinutes={slotMinutes}
+          now={now}
+          onClose={() => setSelectedStationId(null)}
+          onReviewPlan={onReviewPlan}
+        />
+      )}
       <div className="twin-bottom-dock">
-        <TwinKpis plan={plan} method={method} slotMinutes={slotMinutes} now={now} />
+        <div className="twin-bottom-left">
+          <RestRoomCard workers={restWorkers} plan={plan} slotIndex={slotIndex} slotMinutes={slotMinutes} />
+          <TwinKpis plan={plan} method={method} slotMinutes={slotMinutes} now={now} />
+        </div>
         <PlanPlayback
           plan={plan}
           workers={workers}
@@ -1199,13 +1158,6 @@ export default function FactoryScene({
           slotMinutes={slotMinutes}
         />
       </div>
-      <SelectedStationPanel
-        station={selectedStation}
-        zone={selectedZone}
-        worker={selectedWorker}
-        status={selectedStatus}
-        onClose={() => setSelectedStationId(null)}
-      />
     </div>
   );
 }

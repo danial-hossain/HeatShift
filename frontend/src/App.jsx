@@ -81,13 +81,22 @@ function SkeletonGrid({ count = 3 }) {
   return <div className="loading-grid">{Array.from({ length: count }, (_, index) => <div className="skeleton" key={index} />)}</div>;
 }
 
+function isNetworkOrWakeupError(error) {
+  return /failed to fetch|networkerror|unable to reach|load failed|502|503|504/i.test(String(error || ""));
+}
+
 function ErrorNotice({ error }) {
-  return error ? (
+  if (!error) return null;
+  const waking = isNetworkOrWakeupError(error);
+  return (
     <div className="notice error" role="alert">
       <AlertTriangle size={18} />
-      <span><strong>Waking up server…</strong> Retried automatically. {error}</span>
+      <span>
+        {waking && <><strong>Waking up server…</strong> Retried automatically. </>}
+        {error}
+      </span>
     </div>
-  ) : null;
+  );
 }
 
 function EmptyState({ children }) {
@@ -337,7 +346,7 @@ function LiveAlert({ zones, stations, method, plan, workers, onReview }) {
   );
 }
 
-function ConditionsChangedNotice({ changed, plan, zones, stations, method, onReview }) {
+function ConditionsChangedNotice({ changed, plan, zones, stations, method, onReview, onDismiss }) {
   if (!changed) return null;
   const changedStation = stations.find((station) => stationConditionsChanged(station, zones, plan, method));
   const liveZone = changedStation && zones.find((zone) => zone.zone === changedStation.zone);
@@ -350,12 +359,17 @@ function ConditionsChangedNotice({ changed, plan, zones, stations, method, onRev
   const planSnapshot = changedStation ? planSnapshotText(plan, changedStation.zone) : null;
   return (
     <div className="notice conditions-changed" role="status">
-      <AlertTriangle size={18} aria-hidden="true" />
-      <div>
+      <AlertTriangle size={16} aria-hidden="true" />
+      <div className="conditions-changed-copy">
         <strong>Conditions changed since this plan — generate a new plan</strong>
         <small>{[liveSnapshot, planSnapshot].filter(Boolean).join(" · ")}</small>
       </div>
-      <button className="button" type="button" onClick={onReview}>Rotation Plan <ArrowRight size={15} /></button>
+      <button className="button" type="button" onClick={onReview}>Rotation Plan <ArrowRight size={14} /></button>
+      {onDismiss && (
+        <button className="notice-dismiss" type="button" aria-label="Dismiss conditions changed banner" onClick={onDismiss}>
+          <X size={14} />
+        </button>
+      )}
     </div>
   );
 }
@@ -428,8 +442,7 @@ class TwinSceneErrorBoundary extends Component {
 }
 
 function TwinSceneStage({
-  stations, zones, plan, workers, method, readings, adminKey,
-  onAdminKeyChange, onApprove, approvalError, approvalMessage, approvalBusy, zonesOpen,
+  stations, zones, plan, workers, method, readings, zonesOpen, onDetailOpenChange, onReviewPlan,
 }) {
   const [smallScreen, setSmallScreen] = useState(
     () => window.matchMedia("(max-width: 899px)").matches,
@@ -465,13 +478,9 @@ function TwinSceneStage({
               plan={plan}
               method={method}
               readings={readings}
-              adminKey={adminKey}
-              onAdminKeyChange={onAdminKeyChange}
-              onApprove={onApprove}
-              approvalError={approvalError}
-              approvalMessage={approvalMessage}
-              approvalBusy={approvalBusy}
               zonesOpen={zonesOpen}
+              onDetailOpenChange={onDetailOpenChange}
+              onReviewPlan={onReviewPlan}
             />
           </Suspense>
         </TwinSceneErrorBoundary>
@@ -571,7 +580,7 @@ const RAIL_ITEMS = [
   ["System & Method", "System", Cpu],
 ];
 
-function FloorTopbar({ page, onNavigate, plan, now, demoMode, onDemoChange, zonesOpen, onZonesToggle, onApprove, onAdminKeyChange, adminKey, approveOpen, onApproveOpen, approveError, approveMessage, approving, onRefresh }) {
+function FloorTopbar({ page, onNavigate, plan, planApproved, now, demoMode, onDemoChange, zonesOpen, onZonesToggle, onReview, onRefresh }) {
   const localTime = new Date(now).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
   return (
     <header className="floor-topbar">
@@ -585,33 +594,27 @@ function FloorTopbar({ page, onNavigate, plan, now, demoMode, onDemoChange, zone
       <div className="floor-top-actions">
         <button type="button" className="floor-refresh-button" aria-label="Refresh live floor data" onClick={onRefresh}><RefreshCw size={15} /></button>
         <span className="floor-clock"><i /> Local time {localTime}</span>
-        <button type="button" className="floor-approve-button" disabled={!plan?.plan_id || approving} onClick={() => {
-          if (adminKey) onApprove();
-          else onApproveOpen(!approveOpen);
-        }}>Approve plan #{plan?.plan_id ?? "—"}</button>
+        {planApproved && plan?.plan_id ? (
+          <button type="button" className="floor-approved-pill" onClick={onReview} title="View approved plan in Rotation Plan">
+            <Check size={14} /> Plan #{plan.plan_id} approved
+          </button>
+        ) : (
+          <button type="button" className="floor-approve-button" onClick={onReview}>
+            Review plan #{plan?.plan_id ?? "—"} <ArrowRight size={14} />
+          </button>
+        )}
       </div>
-      {approveOpen && (
-        <form className="floor-approve-popover" onSubmit={(event) => { event.preventDefault(); onApprove(); }}>
-          <label>Admin key<input type="password" autoComplete="current-password" value={adminKey} onChange={(event) => onAdminKeyChange(event.target.value)} placeholder="For this session only" /></label>
-          <button type="submit" className="floor-approve-button" disabled={!adminKey || !plan?.plan_id || approving}>{approving ? "Approving…" : "Approve first slot"}</button>
-          {approveError && <p role="alert">{approveError}</p>}
-          {approveMessage && <p role="status">{approveMessage}</p>}
-        </form>
-      )}
     </header>
   );
 }
 
-function LiveFloorPage({ page, zones, zoneError, stations, plan, workers, method, readings, readingsLoading, status, health, onNavigate, onReview, onWhatIf, onRefresh }) {
+function LiveFloorPage({ page, zones, zoneError, stations, plan, planApproved, workers, method, readings, readingsLoading, status, health, onNavigate, onReview, onWhatIf, onRefresh }) {
   const [demoMode, setDemoMode] = useState(false);
   const [demoReading, setDemoReading] = useState(null);
   const [demoError, setDemoError] = useState("");
-  const [adminKey, setAdminKey] = useState("");
-  const [approvalError, setApprovalError] = useState("");
-  const [approvalMessage, setApprovalMessage] = useState("");
-  const [approving, setApproving] = useState(false);
-  const [approveOpen, setApproveOpen] = useState(false);
   const [zonesOpen, setZonesOpen] = useState(() => window.matchMedia("(min-width: 1301px)").matches);
+  const [detailOpen, setDetailOpen] = useState(false);
+  const [dismissedBannerKey, setDismissedBannerKey] = useState("");
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
@@ -647,55 +650,32 @@ function LiveFloorPage({ page, zones, zoneError, stations, plan, workers, method
   const stopped = method ? getStoppedStation(stations, displayedZones, method) : null;
   const ironingZone = displayedZones.find((zone) => zone.zone === "ironing");
   const conditionsChanged = method ? hasConditionsChanged(stations, displayedZones, plan, method) : false;
+  const conditionsKey = `${plan?.plan_id ?? "none"}-${displayedZones.map((z) => `${z.zone}:${z.status}`).join("|")}`;
+  const showConditionsBanner = conditionsChanged && dismissedBannerKey !== conditionsKey;
   const stoppedZone = stopped && displayedZones.find((zone) => zone.zone === stopped.zone);
   const showStoppedBanner = stopped
     && (stoppedZone?.online === true || stoppedZone?.simulated === true)
     && !stationConditionsChanged(stopped, displayedZones, plan, method);
-  async function approveSwap() {
-    setApproving(true);
-    setApprovalError("");
-    setApprovalMessage("");
-    try {
-      const result = await api("/approve", {
-        method: "POST",
-        headers: { "X-Admin-Key": adminKey },
-        body: JSON.stringify({ plan_id: plan?.plan_id }),
-      });
-      setApprovalMessage(result.reason || "First slot approved.");
-      setApproveOpen(false);
-      await onRefresh();
-    } catch (issue) {
-      setApprovalError(issue.message);
-    } finally {
-      setApproving(false);
-    }
-  }
   return (
     <div className="digital-floor-page">
       <TwinSceneStage
         stations={stations} zones={displayedZones} plan={plan} workers={workers} method={method}
-        readings={readingsLoading ? [] : readings} adminKey={adminKey} onAdminKeyChange={setAdminKey}
-        onApprove={approveSwap} approvalError={approvalError}
-        approvalMessage={approvalMessage} approvalBusy={approving}
+        readings={readingsLoading ? [] : readings}
         zonesOpen={zonesOpen}
+        onDetailOpenChange={setDetailOpen}
+        onReviewPlan={onReview}
       />
       <FloorTopbar
         page={page}
         onNavigate={onNavigate}
         plan={plan}
+        planApproved={planApproved}
         now={now}
         demoMode={demoMode}
         onDemoChange={setDemoMode}
         zonesOpen={zonesOpen}
         onZonesToggle={() => setZonesOpen((value) => !value)}
-        onApprove={approveSwap}
-        onAdminKeyChange={setAdminKey}
-        adminKey={adminKey}
-        approveOpen={approveOpen}
-        onApproveOpen={setApproveOpen}
-        approveError={approvalError}
-        approveMessage={approvalMessage}
-        approving={approving}
+        onReview={onReview}
         onRefresh={onRefresh}
       />
       <ZonesPanel
@@ -708,10 +688,18 @@ function LiveFloorPage({ page, zones, zoneError, stations, plan, workers, method
         health={health}
         open={zonesOpen}
       />
-      {(zoneError || demoError) && <div className="floor-notices"><ErrorNotice error={zoneError || demoError} /></div>}
-      <div className="floor-notices">
+      {(zoneError || demoError) && <div className={`floor-notices ${zonesOpen ? "zones-open" : ""} ${detailOpen ? "detail-open" : ""}`}><ErrorNotice error={zoneError || demoError} /></div>}
+      <div className={`floor-notices ${zonesOpen ? "zones-open" : ""} ${detailOpen ? "detail-open" : ""}`}>
         <SensorOfflineBanner zone={ironingZone} onWhatIf={onWhatIf} />
-        <ConditionsChangedNotice changed={conditionsChanged} plan={plan} zones={displayedZones} stations={stations} method={method} onReview={onReview} />
+        <ConditionsChangedNotice
+          changed={showConditionsBanner}
+          plan={plan}
+          zones={displayedZones}
+          stations={stations}
+          method={method}
+          onReview={onReview}
+          onDismiss={() => setDismissedBannerKey(conditionsKey)}
+        />
         {showStoppedBanner && <StoppedStationBanner station={stopped} stations={stations} plan={plan} workers={workers} method={method} />}
       </div>
     </div>
@@ -776,8 +764,7 @@ function PlanStats({ plan, workers, method }) {
   );
 }
 
-function SupervisorPanel({ plan, workers, stations, setPlan, onRefresh }) {
-  const [adminKey, setAdminKey] = useState("");
+function SupervisorPanel({ plan, workers, stations, setPlan, onRefresh, adminKey, onAdminKeyChange }) {
   const [reason, setReason] = useState("");
   const [overrides, setOverrides] = useState({});
   const [busy, setBusy] = useState(false);
@@ -817,7 +804,7 @@ function SupervisorPanel({ plan, workers, stations, setPlan, onRefresh }) {
   return (
     <section className="card">
       <div className="section-heading"><div><h2>Supervisor sign-off</h2><p>Approval is required before execution.</p></div><ShieldCheck size={19} color="var(--lime)" /></div>
-      <label className="field">Admin key<input type="password" autoComplete="current-password" value={adminKey} onChange={(event) => setAdminKey(event.target.value)} placeholder="Enter admin key for this session" /></label>
+      <label className="field" htmlFor="heatshift-admin-key-supervisor">Admin key<input id="heatshift-admin-key-supervisor" name="heatshift-admin-key" type="password" autoComplete="new-password" data-1p-ignore="true" data-lpignore="true" value={adminKey} onChange={(event) => onAdminKeyChange(event.target.value)} placeholder="Enter admin key for this session" /></label>
       <div className="button-row"><button type="button" className="button primary" disabled={busy || !adminKey} onClick={approve}><Check size={15} /> Approve first slot</button></div>
       <p className="muted">Logged in History with time and reason. The key stays in this page's memory only.</p>
       <details className="method-details">
@@ -833,8 +820,7 @@ function SupervisorPanel({ plan, workers, stations, setPlan, onRefresh }) {
   );
 }
 
-function PlanPage({ plan, setPlan, stations, workers, zones, method, refreshLog, onGenerate, onWhatIf }) {
-  const [adminKey, setAdminKey] = useState("");
+function PlanPage({ plan, setPlan, stations, workers, zones, method, refreshLog, onGenerate, onWhatIf, adminKey, onAdminKeyChange }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -861,8 +847,8 @@ function PlanPage({ plan, setPlan, stations, workers, zones, method, refreshLog,
     <>
       <PageTitle eyebrow="ROTATION PLAN" title="Next 2 hours, at a glance" note="Plan is a proposal; review the first slot before approving." actions={<button type="button" className="button primary" disabled={!adminKey || busy} onClick={generate}>{busy ? "Planning…" : "Generate plan"}</button>} />
       <section className="card action-panel">
-        <label className="field">Admin key<input type="password" autoComplete="current-password" value={adminKey} onChange={(event) => setAdminKey(event.target.value)} placeholder="Required to generate a plan" /></label>
-        <span className="muted">The key is not stored in code or browser storage.</span>
+        <label className="field" htmlFor="heatshift-admin-key-plan">Admin key<input id="heatshift-admin-key-plan" name="heatshift-admin-key" type="password" autoComplete="new-password" data-1p-ignore="true" data-lpignore="true" value={adminKey} onChange={(event) => onAdminKeyChange(event.target.value)} placeholder="Required to generate a plan" /></label>
+        <span className="muted">The key stays in session memory only, never in browser storage.</span>
       </section>
       <ErrorNotice error={error} />
       {message && <div className="notice success">{message}</div>}
@@ -885,7 +871,7 @@ function PlanPage({ plan, setPlan, stations, workers, zones, method, refreshLog,
             <article className="why-card"><Activity size={18} color="var(--lime)" /><strong>Solver rationale</strong><p>{generalReasons[0] || `Solver status: ${plan.solver_status}.`}</p></article>
           </div>
         </section>
-        <div className="supervisor-grid"><SupervisorPanel plan={plan} workers={workers} stations={stations} setPlan={setPlan} onRefresh={refreshLog} />
+        <div className="supervisor-grid"><SupervisorPanel plan={plan} workers={workers} stations={stations} setPlan={setPlan} onRefresh={refreshLog} adminKey={adminKey} onAdminKeyChange={onAdminKeyChange} />
           <section className="card"><div className="section-heading"><div><h2>Plan context</h2><p>WBGT snapshots and station stops from the API.</p></div><Thermometer size={18} color="var(--danger)" /></div>
             {(plan.zone_data || zones || []).map((zone) => <p key={zone.zone} className="muted"><strong>{titleCase(zone.zone)}:</strong> {Number(zone.wbgt_c).toFixed(1)}°C WBGT <WbgtHint zone={zone} method={method} /></p>)}
             <p className="muted">Work/rest values are placeholders. HeatShift is a decision-support demo, not a medical or regulatory device.</p>
@@ -896,30 +882,81 @@ function PlanPage({ plan, setPlan, stations, workers, zones, method, refreshLog,
   );
 }
 
-function WorkerCard({ worker, stations, zones, method }) {
+function stationIsCautionOrHigher(station, zones, method) {
+  if (!station) return false;
+  const zone = zones.find((item) => item.zone === station.zone);
+  if (!zone) return false;
+  if (zone.online === false && zone.simulated !== true) return true;
+  if (zone.status && zone.status !== "green") return true;
+  const fraction = getWorkFraction(zone.wbgt_c, station.intensity, method);
+  return fraction != null && fraction < 1;
+}
+
+function workerInOrScheduledCaution(worker, stations, zones, plan, method) {
+  const stationById = new Map(stations.map((item) => [item.id, item]));
+  if (worker.current_station && stationIsCautionOrHigher(stationById.get(worker.current_station), zones, method)) {
+    return true;
+  }
+  return (plan?.slots || []).some((slot) =>
+    (slot.assignments || []).some(
+      (assignment) =>
+        assignment.worker_id === worker.id
+        && stationIsCautionOrHigher(stationById.get(assignment.station_id), zones, method),
+    ),
+  );
+}
+
+function workerIsNearLimit(worker, stations, zones, plan, method) {
+  const current = Number(worker.current_heat_load || 0);
+  const limit = Number(worker.heat_limit_load || 4);
+  return current >= limit * 0.75 && workerInOrScheduledCaution(worker, stations, zones, plan, method);
+}
+
+function workerCanIron(worker) {
+  const ironSkill = Number(worker.skills?.ironing || 0);
+  if (ironSkill <= 0) return false;
+  const topThree = Object.entries(worker.skills || {})
+    .sort((left, right) => Number(right[1]) - Number(left[1]))
+    .slice(0, 3);
+  return topThree.some(([station]) => station === "ironing");
+}
+
+function WorkerCard({ worker, stations, zones, plan, method }) {
   const current = Number(worker.current_heat_load || 0);
   const limit = Number(worker.heat_limit_load || 4);
   const progress = Math.min(100, (current / (limit || 1)) * 100);
-  const near = current >= limit * 0.75;
+  const highLoad = current >= limit * 0.75;
+  const near = workerIsNearLimit(worker, stations, zones, plan, method);
   const station = stations.find((item) => item.id === worker.current_station);
   const zone = station && zones.find((item) => item.zone === station.zone);
   const workFraction = zone
     ? getWorkFraction(zone.wbgt_c, station.intensity, method)
     : null;
+  const zoneIsSafe = Boolean(
+    zone
+    && (zone.online === true || zone.simulated === true)
+    && (!zone.status || zone.status === "green")
+    && workFraction != null
+    && workFraction >= 1,
+  );
   const status = near
     ? "near limit"
-    : worker.current_status === "resting"
-      ? "resting"
-      : station
-      ? workFraction == null
-        ? "heat level unavailable"
-        : workFraction < 1 ? "hot station" : "cool station"
-        : "unassigned";
+    : highLoad
+      ? "ok"
+      : worker.current_status === "resting"
+        ? "resting"
+        : station
+          ? !zone || workFraction == null
+            ? "heat level unavailable"
+            : zoneIsSafe
+              ? "cool station"
+              : "hot station"
+          : "ok";
   const statusTone = status === "near limit"
     ? "extreme"
     : status === "hot station"
       ? "danger"
-      : status === "cool station"
+      : status === "cool station" || status === "ok"
         ? "safe"
         : status === "resting"
           ? "rest"
@@ -928,7 +965,7 @@ function WorkerCard({ worker, stations, zones, method }) {
   const windowSlots = Number(method?.heat_window_slots || 4);
   const slotMinutes = Number(method?.slot_minutes || 15);
   const windowMinutes = windowSlots * slotMinutes;
-  const heatLoadExplanation = `Heat-load score sums modeled load across the rolling ${windowSlots} ${slotMinutes}-minute slots. Lower allowed work fractions add more load per slot; it is not a count of working minutes.`;
+  const heatLoadExplanation = `Heat-load points accumulate only for work slots in CAUTION-or-higher zones over the rolling ${windowSlots} ${slotMinutes}-minute window; SAFE zones add 0 and cool rest slots recover load.`;
   return (
     <article className="card worker-card">
       <div className="worker-head">
@@ -949,22 +986,22 @@ function WorkerCard({ worker, stations, zones, method }) {
   );
 }
 
-function WorkersPage({ workers, stations, zones, method, error, loading }) {
+function WorkersPage({ workers, stations, zones, plan, method, error, loading }) {
   const [filter, setFilter] = useState("all");
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState("exposure");
   const counts = useMemo(() => ({
     all: workers.length,
-    near: workers.filter((worker) => Number(worker.current_heat_load) >= Number(worker.heat_limit_load) * 0.75).length,
+    near: workers.filter((worker) => workerIsNearLimit(worker, stations, zones, plan, method)).length,
     resting: workers.filter((worker) => worker.current_status === "resting").length,
-    iron: workers.filter((worker) => Number(worker.skills?.ironing || 0) > 0).length,
-  }), [workers]);
+    iron: workers.filter(workerCanIron).length,
+  }), [workers, stations, zones, plan, method]);
   const filtered = workers.filter((worker) => {
     const matchesText = `${displayName(worker)} ${worker.id}`.toLowerCase().includes(query.toLowerCase());
     const matchesFilter = filter === "all"
-      || (filter === "near" && Number(worker.current_heat_load) >= Number(worker.heat_limit_load) * 0.75)
+      || (filter === "near" && workerIsNearLimit(worker, stations, zones, plan, method))
       || (filter === "resting" && worker.current_status === "resting")
-      || (filter === "iron" && Number(worker.skills?.ironing || 0) > 0);
+      || (filter === "iron" && workerCanIron(worker));
     return matchesText && matchesFilter;
   }).sort((a, b) => sort === "iron"
     ? Number(b.skills?.ironing || 0) - Number(a.skills?.ironing || 0)
@@ -978,7 +1015,7 @@ function WorkersPage({ workers, stations, zones, method, error, loading }) {
         {[["all", `All ${counts.all}`], ["near", `Near limit · ${counts.near}`], ["resting", `Resting · ${counts.resting}`], ["iron", `Can iron · ${counts.iron}`]].map(([key, label]) => <button type="button" key={key} className={`filter-chip ${filter === key ? "active" : ""}`} onClick={() => setFilter(key)}>{label}</button>)}
       </div>
       <p className="muted">Ring = current rolling heat-load units versus the backend limit. Bars show sample skill values; restricted-heat minutes are actual recorded work slots.</p>
-      {loading && !workers.length ? <SkeletonGrid count={4} /> : filtered.length ? <div className="worker-grid">{filtered.map((worker) => <WorkerCard worker={worker} stations={stations} zones={zones} method={method} key={worker.id} />)}</div> : <EmptyState>No sample workers match this filter.</EmptyState>}
+      {loading && !workers.length ? <SkeletonGrid count={4} /> : filtered.length ? <div className="worker-grid">{filtered.map((worker) => <WorkerCard worker={worker} stations={stations} zones={zones} plan={plan} method={method} key={worker.id} />)}</div> : <EmptyState>No sample workers match this filter.</EmptyState>}
     </>
   );
 }
@@ -1338,6 +1375,7 @@ function App() {
   const [page, setPage] = useState("Live Floor");
   const [refresh, setRefresh] = useState(0);
   const [plan, setPlan] = useState(null);
+  const [adminKey, setAdminKey] = useState("");
   const [toast, setToast] = useState("");
   const previousRisk = useRef(null);
   const zoneResource = useResource("/zones", refresh, 5000);
@@ -1359,6 +1397,10 @@ function App() {
     ? { ...savedPlanEntry.plan, decision_created_at: savedPlanEntry.created_at }
     : null;
   const activePlan = plan || savedPlan;
+  const matchingLogEntry = activePlan?.plan_id
+    ? log.find((entry) => entry.id === activePlan.plan_id)
+    : savedPlanEntry;
+  const latestPlanApproved = matchingLogEntry?.status === "approved";
   const changePage = (next) => setPage(next);
   const refreshAll = () => setRefresh((value) => value + 1);
   const refreshLog = useCallback(async () => {
@@ -1378,9 +1420,9 @@ function App() {
   }, [zones]);
 
   let content;
-  if (page === "Live Floor") content = <LiveFloorPage page={page} zones={zones} zoneError={zoneResource.error} stations={stations} plan={activePlan} workers={workers} method={method} readings={readingsResource.data?.readings || []} readingsLoading={readingsResource.loading} status={statusResource.data} health={healthResource.data} onNavigate={changePage} onReview={() => changePage("Rotation Plan")} onWhatIf={() => changePage("What-if Simulator")} onRefresh={refreshAll} />;
-  else if (page === "Rotation Plan") content = <PlanPage plan={activePlan} setPlan={setPlan} stations={stations} workers={workers} zones={zones} method={method} refreshLog={refreshLog} onGenerate={refreshLog} onWhatIf={() => changePage("What-if Simulator")} />;
-  else if (page === "Workers") content = <WorkersPage workers={workers} stations={stations} zones={zones} method={method} error={workersResource.error} loading={workersResource.loading} />;
+  if (page === "Live Floor") content = <LiveFloorPage page={page} zones={zones} zoneError={zoneResource.error} stations={stations} plan={activePlan} planApproved={latestPlanApproved} workers={workers} method={method} readings={readingsResource.data?.readings || []} readingsLoading={readingsResource.loading} status={statusResource.data} health={healthResource.data} onNavigate={changePage} onReview={() => changePage("Rotation Plan")} onWhatIf={() => changePage("What-if Simulator")} onRefresh={refreshAll} />;
+  else if (page === "Rotation Plan") content = <PlanPage plan={activePlan} setPlan={setPlan} stations={stations} workers={workers} zones={zones} method={method} refreshLog={refreshLog} onGenerate={refreshLog} onWhatIf={() => changePage("What-if Simulator")} adminKey={adminKey} onAdminKeyChange={setAdminKey} />;
+  else if (page === "Workers") content = <WorkersPage workers={workers} stations={stations} zones={zones} plan={activePlan} method={method} error={workersResource.error} loading={workersResource.loading} />;
   else if (page === "What-if Simulator") content = <WhatIfPage stations={stations} workers={workers} currentPlan={activePlan} method={method} />;
   else if (page === "Impact") content = <ImpactPage metrics={metricsResource.data} />;
   else if (page === "Home") content = <HomePage metrics={metricsResource.data} stations={stations} zones={zones} workers={workers} plan={activePlan} method={method} onNavigate={changePage} />;

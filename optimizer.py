@@ -523,7 +523,98 @@ def optimize_plan(
     output_scale = settings.OUTPUT_SCALE
     total_scale = settings.HEAT_LOAD_SCALE
     maximum_stability_changes = len(workers) * settings.HORIZON_SLOTS
-    tie_break_multiplier = maximum_total_output + maximum_stability_changes + 1
+    stability_weight = int(0.8 * output_scale)
+
+    # Mild fairness term: discourage long unnecessary idle stretches and
+    # large work-minute gaps among workers skilled on active stations.
+    skilled_worker_ids = [
+        worker["id"]
+        for worker in workers
+        if any((worker["id"], station["id"], 0) in x for station in active_stations)
+    ]
+    excess_consec_rest_vars = []
+    work_spread = model.NewIntVar(0, settings.HORIZON_SLOTS, "fairness_work_spread")
+    if len(skilled_worker_ids) >= 2:
+        worked_slot_vars = []
+        for worker_id in skilled_worker_ids:
+            history = [
+                _history_units(value)
+                for value in (previous_loads or {}).get(worker_id, [])
+            ]
+            resting_vars = []
+            for slot in range(settings.HORIZON_SLOTS):
+                assigned_here = [
+                    x[(worker_id, station["id"], slot)]
+                    for station in active_stations
+                    if (worker_id, station["id"], slot) in x
+                ]
+                is_resting = model.NewBoolVar(f"fair_rest_{worker_id}_{slot}")
+                if assigned_here:
+                    model.Add(sum(assigned_here) + is_resting == 1)
+                else:
+                    model.Add(is_resting == 1)
+                resting_vars.append(is_resting)
+
+                if slot >= 1:
+                    # Check whether rolling heat load before this slot requires rest
+                    # (i.e. cannot legally add a normal 1.0-load cool slot).
+                    prev_start = max(0, slot - (settings.HEAT_WINDOW_SLOTS - 1))
+                    prev_load_terms = []
+                    for station in active_stations:
+                        key = (worker_id, station["id"])
+                        for prev_slot in range(prev_start, slot):
+                            if (worker_id, station["id"], prev_slot) in x:
+                                prev_load_terms.append(
+                                    load_coeff[key] * x[(worker_id, station["id"], prev_slot)]
+                                )
+                    prev_history_needed = max(0, settings.HEAT_WINDOW_SLOTS - 1 - slot)
+                    prev_history_units = (
+                        sum(history[-prev_history_needed:]) if prev_history_needed else 0
+                    )
+                    heat_req_rest = model.NewBoolVar(f"fair_heat_req_{worker_id}_{slot}")
+                    cool_headroom_limit = heat_limit_units - settings.HEAT_LOAD_SCALE
+                    model.Add(
+                        sum(prev_load_terms) + prev_history_units <= cool_headroom_limit
+                    ).OnlyEnforceIf(heat_req_rest.Not())
+                    model.Add(
+                        sum(prev_load_terms) + prev_history_units >= cool_headroom_limit + 1
+                    ).OnlyEnforceIf(heat_req_rest)
+
+                    consec_idle = model.NewBoolVar(f"fair_consec_rest_{worker_id}_{slot}")
+                    model.Add(
+                        consec_idle >= resting_vars[slot - 1] + is_resting - 1 - heat_req_rest
+                    )
+                    excess_consec_rest_vars.append(consec_idle)
+
+            worked_total = model.NewIntVar(0, settings.HORIZON_SLOTS, f"fair_worked_{worker_id}")
+            model.Add(worked_total == settings.HORIZON_SLOTS - sum(resting_vars))
+            worked_slot_vars.append(worked_total)
+
+        max_worked = model.NewIntVar(0, settings.HORIZON_SLOTS, "fair_max_worked")
+        min_worked = model.NewIntVar(0, settings.HORIZON_SLOTS, "fair_min_worked")
+        model.AddMaxEquality(max_worked, worked_slot_vars)
+        model.AddMinEquality(min_worked, worked_slot_vars)
+        model.Add(work_spread == max_worked - min_worked)
+    else:
+        model.Add(work_spread == 0)
+
+    consec_rest_weight = int(0.5 * output_scale)
+    spread_weight = int(2.2 * output_scale)
+    fairness_penalty = (
+        consec_rest_weight * sum(excess_consec_rest_vars)
+        + spread_weight * work_spread
+    )
+    maximum_fairness_penalty = (
+        consec_rest_weight * len(excess_consec_rest_vars)
+        + spread_weight * settings.HORIZON_SLOTS
+    )
+
+    tie_break_multiplier = (
+        maximum_total_output
+        + stability_weight * maximum_stability_changes
+        + maximum_fairness_penalty
+        + 1
+    )
     heat_penalty_scaled = (
         settings.HEAT_PENALTY_PER_UNIT * output_scale // total_scale
     )
@@ -540,7 +631,8 @@ def optimize_plan(
         maximum_total_output
         + buffer_penalty_scaled * maximum_buffer_slack
         + bottleneck_coverage_penalty_scaled * settings.HORIZON_SLOTS
-        + maximum_stability_changes
+        + stability_weight * maximum_stability_changes
+        + maximum_fairness_penalty
     )
     floor_shortfall_penalty_scaled = maximum_other_penalty // output_scale + 1
     objective = (
@@ -554,7 +646,8 @@ def optimize_plan(
         - floor_shortfall_penalty_scaled
         * floor_shortfall
         * tie_break_multiplier
-        - sum(stability_changes)
+        - stability_weight * sum(stability_changes)
+        - fairness_penalty
     )
     model.Maximize(objective)
 

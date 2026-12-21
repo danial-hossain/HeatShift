@@ -315,6 +315,27 @@ def zones(session: Session = Depends(get_db)) -> list[dict[str, Any]]:
     return _zone_payloads(session)
 
 
+def _rolling_heat_load(
+    entries: list[database.WorkerExposure],
+    station_by_id: dict[str, dict[str, Any]],
+) -> float:
+    """Accumulate heat-load points only in CAUTION+ zones and recover on cool rest slots."""
+    load = 0.0
+    for entry in reversed(entries[:settings.HEAT_WINDOW_SLOTS]):
+        if entry.station_id is None:
+            load = max(0.0, load - 1.0)
+            continue
+        station = station_by_id.get(entry.station_id)
+        if station is not None and entry.wbgt_c is not None:
+            fraction = heat_model.work_fraction(entry.wbgt_c, station["intensity"])
+        else:
+            fraction = 1.0 if entry.load <= 1.0 + 1e-6 else (1.0 / entry.load)
+        if fraction >= 1.0:
+            continue
+        load += float(entry.load)
+    return round(load, 3)
+
+
 @app.get("/workers")
 def workers(session: Session = Depends(get_db)) -> dict[str, Any]:
     station_rows, worker_rows = _stations_workers()
@@ -343,7 +364,7 @@ def workers(session: Session = Depends(get_db)) -> dict[str, Any]:
             .order_by(database.WorkerExposure.slot_at.desc())
         ).all()
         today_entries = [entry for entry in entries if _aware(entry.slot_at).date() == today]
-        current_load = sum(entry.load for entry in entries[:settings.HEAT_WINDOW_SLOTS])
+        current_load = _rolling_heat_load(entries, station_by_id)
         restricted_minutes = sum(
             settings.SLOT_MINUTES
             for entry in today_entries
