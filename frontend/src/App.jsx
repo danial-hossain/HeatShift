@@ -907,6 +907,15 @@ function WorkerCard({ worker, stations, zones, method }) {
         ? "heat level unavailable"
         : workFraction < 1 ? "hot station" : "cool station"
         : "unassigned";
+  const statusTone = status === "near limit"
+    ? "extreme"
+    : status === "hot station"
+      ? "danger"
+      : status === "cool station"
+        ? "safe"
+        : status === "resting"
+          ? "rest"
+          : "neutral";
   const skills = Object.entries(worker.skills || {}).sort((left, right) => Number(right[1]) - Number(left[1])).slice(0, 3);
   const windowSlots = Number(method?.heat_window_slots || 4);
   const slotMinutes = Number(method?.slot_minutes || 15);
@@ -914,12 +923,17 @@ function WorkerCard({ worker, stations, zones, method }) {
   const heatLoadExplanation = `Heat-load score sums modeled load across the rolling ${windowSlots} ${slotMinutes}-minute slots. Lower allowed work fractions add more load per slot; it is not a count of working minutes.`;
   return (
     <article className="card worker-card">
-      <div className="worker-head"><WorkerAvatar id={worker.id} name={displayName(worker)} size={48} /><span><strong>{displayName(worker)}</strong><small>now: {worker.current_station || titleCase(worker.current_status || "unknown")}</small></span>
+      <div className="worker-head">
+        <WorkerAvatar id={worker.id} name={displayName(worker)} size={48} />
+        <span className="worker-identity">
+          <strong>{displayName(worker)}</strong>
+          <small>now: {worker.current_station || titleCase(worker.current_status || "unknown")}</small>
+          <span className={`pill worker-status-pill ${statusTone}`}>{status}</span>
+        </span>
         <span className="load-ring" style={{ "--ring-color": near ? "var(--danger)" : "var(--safe)", "--ring-progress": `${progress}%` }} title={heatLoadExplanation}><strong>{current.toFixed(1)}</strong></span>
       </div>
       <div className="worker-status-line">
         <span>Heat-load points in the last {windowMinutes} min: {current.toFixed(2)} of {limit} allowed <span className="tooltip-wrap" role="img" tabIndex={0} aria-label={heatLoadExplanation} title={heatLoadExplanation}><CircleHelp size={13} /></span></span>
-        <b className={near ? "danger-text" : "safe-text"}>{status}</b>
       </div>
       <p className="muted">Restricted-heat time today: {worker.today_restricted_minutes || 0} min</p>
       {skills.map(([station, value]) => <div className="skill-row" key={station}><span>{station}</span><span className="skill-track"><span className={`skill-fill ${station === "ironing" ? "iron" : ""}`} style={{ width: `${Math.min(100, Number(value) * 100)}%` }} /></span><span>{Number(value).toFixed(2)}</span></div>)}

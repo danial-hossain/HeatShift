@@ -358,6 +358,8 @@ input:focus,select:focus,textarea:focus { border-color: var(--lime); }
 .worker-head strong,.worker-head small { display: block; }
 .worker-head strong { font-size: 13px; }
 .worker-head small { margin-top: 4px; color: var(--muted); font-size: 10px; }
+.worker-identity { min-width: 0; }
+.worker-status-pill { margin-top: 6px; padding: 3px 8px; white-space: nowrap; }
 .load-ring { position: relative; display: grid; width: 52px; height: 52px; margin-left: auto; place-items: center; border-radius: 50%; background: conic-gradient(var(--ring-color) var(--ring-progress), #24362D 0); }
 .load-ring::before { position: absolute; width: 40px; height: 40px; border-radius: 50%; background: var(--card-bottom); content: ""; }
 .load-ring strong { position: relative; font: 600 12px var(--font-mono); }
