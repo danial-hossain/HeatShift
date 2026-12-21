@@ -495,6 +495,37 @@ tbody tr:last-child td,tbody tr:last-child th { border-bottom: 0; }
 .floor-main .page-footer { display: none; }
 .factory-scene button:focus-visible,.floor-topbar button:focus-visible,.zones-panel button:focus-visible { outline-color: #c2410c; }
 
+@media (max-width: 1300px) {
+  .zones-panel { display: none; top: 64px; width: 292px; padding: 12px; }
+  .zones-panel.open { display: flex; }
+  .floor-tabs > button.zones-toggle { display: inline-flex; }
+  .floor-topbar { top: 10px; right: 12px; left: 12px; gap: 8px; }
+  .floor-tabs { padding: 4px; gap: 3px; }
+  .floor-tabs > button { min-height: 34px; padding: 0 9px; font-size: 10px; }
+  .floor-demo-toggle { padding: 0 6px; font-size: 9px; }
+  .floor-top-actions { gap: 6px; }
+  .floor-refresh-button { width: 36px; height: 36px; flex-basis: 36px; border-radius: 12px; }
+  .floor-clock,.floor-approve-button { min-height: 36px; padding: 0 11px; border-radius: 12px; font-size: 10px; }
+  .floor-notices { top: 60px; right: 210px; left: 16px; }
+  .twin-tools-wrap { top: 62px; right: 10px; gap: 6px; }
+  .twin-heat-legend { width: 146px; padding: 7px 9px; }
+  .twin-tools button { width: 32px; height: 32px; }
+  .twin-alert-card { width: 300px; max-width: min(300px,calc(100vw - 110px)); padding: 10px; border-radius: 18px; }
+  .twin-station-chip { min-height: 44px; padding: 5px 9px 5px 5px; gap: 6px; border-radius: 14px; }
+  .twin-chip-copy strong { font-size: 11px; }
+  .twin-chip-copy small { font-size: 9px; }
+  .twin-rest-card { width: 256px; padding: 9px; border-radius: 16px; }
+  .factory-scene.zones-open .twin-bottom-dock { left: 16px; }
+  .twin-bottom-dock { right: 10px; bottom: 10px; left: 12px; gap: 8px; }
+  .twin-kpis { flex: 0 1 372px; min-width: 316px; gap: 6px; }
+  .twin-kpis article { gap: 6px; padding: 7px 8px; border-radius: 13px; }
+  .twin-kpi-icon { width: 28px; height: 28px; flex-basis: 28px; border-radius: 9px; }
+  .twin-kpis strong { font-size: 14px; }
+  .twin-kpis small { font-size: 8px; }
+  .twin-playback { flex: 1 1 360px; min-width: 280px; max-width: 480px; padding: 8px 10px; border-radius: 16px; }
+  .twin-play-button { width: 30px; height: 30px; flex-basis: 30px; }
+  .twin-play-slot { min-height: 32px; padding: 3px; }
+}
 @media (max-width: 1200px) {
   .sidebar { width: 82px; }
   .main-content { margin-left: 82px; }
@@ -502,20 +533,6 @@ tbody tr:last-child td,tbody tr:last-child th { border-bottom: 0; }
   .worker-grid { grid-template-columns: repeat(3,minmax(0,1fr)); }
   .live-bottom { grid-template-columns: minmax(220px,.8fr) minmax(280px,1.2fr); }
   .rest-room { grid-column: 1 / -1; min-height: auto; }
-}
-@media (max-width: 1099px) {
-  .zones-panel { display: none; }
-  .zones-panel.open { display: flex; }
-  .floor-tabs > button.zones-toggle { display: inline-flex; }
-  .floor-topbar { flex-wrap: wrap; }
-  .floor-notices { top: 110px; right: 16px; left: 16px; }
-  .zones-panel { top: 110px; }
-  .factory-scene.zones-open .twin-bottom-dock { left: 16px; }
-  .twin-kpis { flex: 1 1 48%; min-width: 0; }
-  .twin-kpis article { padding: 8px; }
-  .twin-kpi-icon { width: 30px; height: 30px; flex-basis: 30px; }
-  .twin-kpis strong { font-size: 15px; }
-  .twin-playback { flex: 1 1 48%; min-width: 0; }
 }
 @media (max-width: 900px) {
   .sidebar { width: 72px; }

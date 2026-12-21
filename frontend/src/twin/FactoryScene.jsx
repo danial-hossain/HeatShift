@@ -476,7 +476,7 @@ function ChipOverlayProjector({ entries, zonesOpen, containerRef, chipRefs, line
     const toolsRect = toLocalRect(".twin-tools", 8);
     const bottomDockRect = toLocalRect(".twin-bottom-dock", 8);
 
-    const leftSafe = (zonesOpen && size.width >= 1018) ? 360 : 16;
+    const leftSafe = (zonesOpen && size.width >= 1219) ? 360 : 16;
     const rightSafe = toolsRect ? Math.min(size.width - 16, toolsRect.left) : size.width - 72;
     const topSafe = 74;
     const bottomSafe = bottomDockRect ? Math.min(size.height - 16, bottomDockRect.top) : size.height - 142;
@@ -877,7 +877,7 @@ function ReferenceFraming({ zonesOpen }) {
   useLayoutEffect(() => {
     camera.position.set(...DEFAULT_CAMERA_POS);
     camera.lookAt(...DEFAULT_CAMERA_TARGET);
-    const leftPanel = (zonesOpen && size.width >= 1018) ? 360 : 16;
+    const leftPanel = (zonesOpen && size.width >= 1219) ? 360 : 16;
     const rightMargin = 72;
     const shiftRightPx = (leftPanel - rightMargin) / 2;
     camera.setViewOffset(

@@ -432,11 +432,11 @@ function TwinSceneStage({
   onAdminKeyChange, onApprove, approvalError, approvalMessage, approvalBusy, zonesOpen,
 }) {
   const [smallScreen, setSmallScreen] = useState(
-    () => window.matchMedia("(max-width: 767px)").matches,
+    () => window.matchMedia("(max-width: 899px)").matches,
   );
   const [sceneError, setSceneError] = useState("");
   useEffect(() => {
-    const query = window.matchMedia("(max-width: 767px)");
+    const query = window.matchMedia("(max-width: 899px)");
     const update = () => setSmallScreen(query.matches);
     update();
     query.addEventListener("change", update);
@@ -611,14 +611,14 @@ function LiveFloorPage({ page, zones, zoneError, stations, plan, workers, method
   const [approvalMessage, setApprovalMessage] = useState("");
   const [approving, setApproving] = useState(false);
   const [approveOpen, setApproveOpen] = useState(false);
-  const [zonesOpen, setZonesOpen] = useState(() => window.matchMedia("(min-width: 1100px)").matches);
+  const [zonesOpen, setZonesOpen] = useState(() => window.matchMedia("(min-width: 1301px)").matches);
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, []);
   useEffect(() => {
-    const query = window.matchMedia("(min-width: 1100px)");
+    const query = window.matchMedia("(min-width: 1301px)");
     const update = () => setZonesOpen(query.matches);
     query.addEventListener("change", update);
     return () => query.removeEventListener("change", update);
