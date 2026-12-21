@@ -1209,3 +1209,113 @@ export default function FactoryScene({
     </div>
   );
 }
+
+function PreviewCamera() {
+  const { camera } = useThree();
+  useLayoutEffect(() => {
+    camera.position.set(4, 15, 22);
+    camera.lookAt(1.5, 0.8, 1.2);
+    camera.updateProjectionMatrix();
+  }, [camera]);
+  return null;
+}
+
+function PreviewSceneContents({ stations, zones, workers, plan, method }) {
+  const floorTexture = useMemo(makeConcreteTexture, []);
+  const glowTexture = useMemo(makeGlowTexture, []);
+  const currentSlot = plan?.slots?.[0];
+  const assignments = new Map((currentSlot?.assignments || []).map((assignment) => [assignment.worker_id, assignment.station_id]));
+  if (!currentSlot) {
+    workers.forEach((worker) => {
+      if (worker.current_station) assignments.set(worker.id, worker.current_station);
+    });
+  }
+  const restingIds = new Set([
+    ...(currentSlot?.rest || []),
+    ...workers.filter((worker) => !assignments.has(worker.id)).map((worker) => worker.id),
+  ]);
+  const workerById = new Map(workers.map((worker) => [worker.id, worker]));
+  const positions = stations.map((station, index) => ({
+    station,
+    position: [REFERENCE_X[index] ?? -12 + index * 4.8, 0, 1.2],
+  }));
+  const zoneByName = new Map(zones.map((zone) => [zone.zone, zone]));
+  const stationStatus = (station) => getStationStatus(station, zoneByName.get(station.zone), method);
+  const restWorkers = [...restingIds].map((id) => workerById.get(id)).filter(Boolean);
+  const restPositions = new Map(restWorkers.map((worker, index) => [
+    worker.id, [-9.5 - 1.8 + index * 1.15, 0, 8.6],
+  ]));
+  const workerPositions = workers.map((worker, index) => {
+    const stationId = assignments.get(worker.id);
+    const stationEntry = positions.find((entry) => entry.station.id === stationId);
+    if (stationEntry) {
+      const offset = stationEntry.station.zone === "ironing" || stationEntry.station.id === "ironing" ? -0.6 : 0;
+      return {
+        worker,
+        position: [stationEntry.position[0] + offset, 0, stationEntry.position[2] + 1.2],
+      };
+    }
+    if (restPositions.has(worker.id)) {
+      return { worker, position: restPositions.get(worker.id) };
+    }
+    return { worker, position: [16.5, 0, 4.5 + index], rotation: -Math.PI / 2 };
+  });
+
+  return (
+    <>
+      <fog attach="fog" args={["#d9dee5", 42, 90]} />
+      <color attach="background" args={["#d9dee5"]} />
+      <hemisphereLight args={["#ffffff", "#8a8f96", 1.15]} />
+      <directionalLight castShadow position={[-12, 30, 16]} intensity={2} shadow-mapSize-width={512} shadow-mapSize-height={512} />
+      <ConcreteFloor texture={floorTexture} />
+      <BackWall />
+      <FabricShelves />
+      <LineConveyor />
+      {[3.2, -3.6].map((z) => <Box key={z} size={[34, 0.02, 0.18]} position={[0.5, 0.01, z]} color="#eab308" castShadow={false} />)}
+      {positions.map(({ station, position }) => {
+        const status = stationStatus(station);
+        const zone = zoneByName.get(station.zone);
+        const heatThresholds = (method?.work_rest_table?.[station.intensity] || [])
+          .map(([threshold]) => Number(threshold))
+          .filter(Number.isFinite);
+        const minHeat = Math.min(...heatThresholds);
+        const maxHeat = Math.max(...heatThresholds);
+        const wbgt = Number(zone?.wbgt_c);
+        const heatLevel = zone && (zone.online === true || zone.simulated === true)
+          && ["caution", "danger", "stopped"].includes(status)
+          && Number.isFinite(wbgt) && Number.isFinite(minHeat) && Number.isFinite(maxHeat)
+          ? Math.max(0.1, Math.min(1, (wbgt - minHeat) / Math.max(1, maxHeat - minHeat)))
+          : 0;
+        const isIroning = station.zone === "ironing" || station.id === "ironing";
+        return (
+          <group key={station.id}>
+            <SewingAndPress position={[position[0] - (isIroning ? 0.6 : 0), 0, position[2]]} isIroning={isIroning} hot={status === "caution" || status === "danger"} />
+            <StationHighlight station={station} position={position} status={status} />
+            <HeatGlow position={position} intensity={heatLevel} texture={glowTexture} />
+          </group>
+        );
+      })}
+      <RestRoom />
+      <Trolleys />
+      {workerPositions.map(({ worker, position, rotation }) => (
+        <WorkerModel key={worker.id} worker={worker} position={position} rotation={rotation} />
+      ))}
+    </>
+  );
+}
+
+export function FactoryPreview({ stations = [], zones = [], workers = [], plan, method }) {
+  return (
+    <Canvas
+      shadows
+      dpr={[1, 1.5]}
+      gl={{ antialias: true, powerPreference: "low-power" }}
+      camera={{ position: [4, 15, 22], fov: 38, near: 0.1, far: 250 }}
+      style={{ pointerEvents: "none", width: "100%", height: "100%", display: "block" }}
+      aria-label="3D preview of the garment factory line"
+    >
+      <PreviewCamera />
+      <PreviewSceneContents stations={stations} zones={zones} workers={workers} plan={plan} method={method} />
+    </Canvas>
+  );
+}

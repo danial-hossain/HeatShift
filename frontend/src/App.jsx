@@ -1,4 +1,4 @@
-import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Component, Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity, AlertTriangle, ArrowRight, BarChart3, CalendarDays, Check,
   ChevronDown, CircleHelp, ClipboardList, Clock3, Cloud, Coffee, Cpu,
@@ -19,6 +19,7 @@ import {
 
 const API_URL = (import.meta.env.VITE_API_URL || "http://localhost:8000").replace(/\/$/, "");
 const LazyFactoryScene = lazy(() => import("./twin/FactoryScene.jsx"));
+const LazyFactoryPreview = lazy(() => import("./twin/FactoryScene.jsx").then((mod) => ({ default: mod.FactoryPreview })));
 async function api(path, options = {}) {
   const response = await fetch(`${API_URL}${path}`, {
     ...options,
@@ -982,7 +983,7 @@ function WorkersPage({ workers, stations, zones, method, error, loading }) {
   );
 }
 
-function HomePage({ metrics, onNavigate }) {
+function HomePage({ metrics, stations, zones, workers, plan, method, onNavigate }) {
   const rows = metrics?.results || [];
   const original = (strategy) => rows.find((row) => row.dataset === "Original sample" && row.strategy === strategy);
   const baseline = original("fixed_table_rest");
@@ -990,43 +991,75 @@ function HomePage({ metrics, onNavigate }) {
   const noRest = original("fixed_no_rest");
   const ratio = baseline && rolling ? Number(rolling.line_output_pieces) / Math.max(0.01, Number(baseline.line_output_pieces)) : null;
   const reduction = noRest && rolling ? (1 - Number(rolling.unsafe_worker_minutes) / Math.max(1, Number(noRest.unsafe_worker_minutes))) * 100 : null;
+  const overLimit = plan ? overLimitMinutes(plan, method) : 0;
+  const ironingZone = (zones || []).find((zone) => zone.zone === "ironing");
+  const ironingRisk = ironingZone ? zoneRiskLevel(ironingZone, stations || [], method) : "stopped";
+  const flowSteps = [
+    [Esp32Board, "ESP32 + DHT22", "reads temp + humidity"],
+    [CloudMqtt, "HiveMQ broker", "publishes via MQTT"],
+    [ServerStack, "FastAPI", "WBGT + stale check"],
+    [OptimizerGear, "Optimizer", "OR-Tools rotation plan"],
+    [DatabaseCylinder, "Neon Postgres", "plans + decision log"],
+    [LaptopDashboard, "Dashboard", "supervisor approves"],
+  ];
   return (
-    <>
+    <div className="home-page">
       <section className="home-hero">
-        <div>
+        <div className="home-hero-copy">
           <p className="eyebrow">INCEPTRIX 3.0 · OPEN INNOVATION</p>
           <h1>Keep garment workers safe in the heat — <span className="lime-text">without stopping the line.</span></h1>
-          <p>HeatShift uses station heat and worker skills to suggest who works where, and when to rest. A supervisor stays in control of every plan.</p>
-          <div className="button-row"><button className="button primary" type="button" onClick={() => onNavigate("Live Floor")}><Zap size={16} /> Start live demo</button><button className="button" type="button" onClick={() => onNavigate("Impact")}>See the results <ArrowRight size={15} /></button></div>
+          <p className="home-lead">HeatShift uses station heat and worker skills to suggest who works where, and when to rest. A supervisor stays in control of every plan.</p>
+          <div className="button-row">
+            <button className="button primary" type="button" onClick={() => onNavigate("Live Floor")}><Zap size={16} /> Start live demo</button>
+            <button className="button" type="button" onClick={() => onNavigate("Impact")}>See the results <ArrowRight size={15} /></button>
+          </div>
+          <div className="home-stat-chips">
+            <article className="card home-chip"><strong>{ratio == null ? "—" : `${ratio.toFixed(2)}×`}</strong><span>line output vs table rest</span></article>
+            <article className="card home-chip"><strong>{reduction == null ? "—" : `−${reduction.toFixed(0)}%`}</strong><span>restricted-heat worker-min</span></article>
+            <article className="card home-chip"><strong>{`${overLimit} min`}</strong><span>over the heat limit</span></article>
+          </div>
+          <p className="home-disclaimer">Simulated from sample inputs; work/rest limits are placeholders.</p>
         </div>
-        <div className="home-stat-stack">
-          <article className="card home-stat"><strong>{ratio == null ? "—" : `${ratio.toFixed(2)}×`}</strong><span>rolling line output vs table rest<br />at the same safety limit</span></article>
-          <article className="card home-stat"><strong>{reduction == null ? "—" : `−${reduction.toFixed(0)}%`}</strong><span>restricted-heat worker-minutes<br />vs fixed staffing without rest</span></article>
-          <p className="muted">Simulated from sample inputs; work/rest limits are placeholders.</p>
+        <div className="home-preview-card" onClick={() => onNavigate("Live Floor")} role="button" tabIndex={0} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") onNavigate("Live Floor"); }} aria-label="Open interactive Live Floor 3D view">
+          <TwinSceneErrorBoundary fallback={<div className="home-preview-fallback">3D factory preview</div>}>
+            <Suspense fallback={<div className="home-preview-fallback"><div className="skeleton" /></div>}>
+              <LazyFactoryPreview stations={stations} zones={zones} workers={workers} plan={plan} method={method} />
+            </Suspense>
+          </TwinSceneErrorBoundary>
+          <div className="home-preview-badge">
+            <i className={`zones-dot ${ironingRisk}`} />
+            <strong>Ironing press</strong>
+            <span>· {ironingZone ? `${Number(ironingZone.wbgt_c).toFixed(1)}°C WBGT` : "—"}</span>
+          </div>
         </div>
       </section>
       <section className="story-grid">
-        {[["The problem", "Hot ironing areas can expose one worker repeatedly. Fixed breaks can leave a serial station without coverage.", Flame],
-          ["Our idea", "Rotate workers using sample skills and schedule rest from current zone heat.", RefreshCw],
-          ["Human in charge", "Plans are explained and require supervisor approval; a valid override remains available.", ShieldCheck]].map(([title, copy, Icon]) => <article className="card story-card" key={title}><span className="story-icon"><Icon size={22} /></span><div><h3>{title}</h3><p>{copy}</p></div></article>)}
+        {[["The problem", "Hot ironing areas expose one worker repeatedly; fixed breaks stall serial stations.", Flame],
+          ["Our idea", "Rotate workers using sample skills and schedule paid rest from live zone heat.", RefreshCw],
+          ["Human in charge", "Every plan is explained and requires supervisor approval or validated override.", ShieldCheck]].map(([title, copy, Icon]) => (
+            <article className="card story-card" key={title}>
+              <span className="story-icon"><Icon size={20} /></span>
+              <div><h3>{title}</h3><p>{copy}</p></div>
+            </article>
+        ))}
       </section>
-      <section className="card page-section">
+      <section className="card home-flow-card">
         <div className="section-heading"><div><h2>How it works · live data flow</h2><p>Live sensor to supervisor-approved decision.</p></div><span className="pill safe">Demo architecture</span></div>
         <div className="flow-diagram">
-          {[
-            [Esp32Board, "ESP32 + DHT22", "reads temperature + humidity"],
-            [CloudMqtt, "HiveMQ broker", "sends readings over MQTT"],
-            [ServerStack, "FastAPI", "WBGT estimate · stale check"],
-            [OptimizerGear, "Optimizer", "OR-Tools rotation + rest plan"],
-            [DatabaseCylinder, "Neon Postgres", "plans · decisions · history"],
-            [LaptopDashboard, "Dashboard", "supervisor reviews"],
-          ].map(([Illustration, title, note], index) => <div className="flow-node-wrap" key={title}>
-            <div className="flow-node"><Illustration /><strong>{title}</strong><small>{note}</small></div>
-            {index < 5 && <ArrowRight className="flow-dash" size={17} aria-hidden="true" />}
-          </div>)}
+          {flowSteps.map(([Illustration, title, note], index) => (
+            <Fragment key={title}>
+              <div className="flow-node"><Illustration /><strong>{title}</strong><small>{note}</small></div>
+              {index < flowSteps.length - 1 && (
+                <span className="flow-connector" aria-hidden="true">
+                  <span className="flow-dashed-line" />
+                  <ArrowRight size={14} />
+                </span>
+              )}
+            </Fragment>
+          ))}
         </div>
       </section>
-    </>
+    </div>
   );
 }
 
@@ -1350,15 +1383,15 @@ function App() {
   else if (page === "Workers") content = <WorkersPage workers={workers} stations={stations} zones={zones} method={method} error={workersResource.error} loading={workersResource.loading} />;
   else if (page === "What-if Simulator") content = <WhatIfPage stations={stations} workers={workers} currentPlan={activePlan} method={method} />;
   else if (page === "Impact") content = <ImpactPage metrics={metricsResource.data} />;
-  else if (page === "Home") content = <HomePage metrics={metricsResource.data} onNavigate={changePage} />;
+  else if (page === "Home") content = <HomePage metrics={metricsResource.data} stations={stations} zones={zones} workers={workers} plan={activePlan} method={method} onNavigate={changePage} />;
   else if (page === "History") content = <HistoryPage error={logResource.error} workers={workers} />;
   else content = <SystemPage status={statusResource.data} health={healthResource.data} method={method} zones={zones} error={statusResource.error || healthResource.error || methodResource.error} />;
 
   return (
     <div className="app-shell">
       <Sidebar page={page} workers={workers} onNavigate={changePage} />
-      <main className={`main-content ${page === "Live Floor" ? "floor-main" : ""}`}>
-        <div className={`page-content ${page === "Live Floor" ? "floor-content" : ""}`}>{content}</div>
+      <main className={`main-content ${page === "Live Floor" ? "floor-main" : page === "Home" ? "home-main" : ""}`}>
+        <div className={`page-content ${page === "Live Floor" ? "floor-content" : page === "Home" ? "home-content" : ""}`}>{content}</div>
         <footer className="page-footer"><strong>Sample workers.</strong> Simulated from sample inputs; work/rest limits are placeholders. HeatShift is a decision-support demo, not a medical or regulatory device.</footer>
       </main>
       {toast && <div className="notice success toast" role="status"><Activity size={16} />{toast}</div>}
