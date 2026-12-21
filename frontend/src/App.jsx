@@ -2,7 +2,7 @@ import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, use
 import {
   Activity, AlertTriangle, ArrowRight, BarChart3, CalendarDays, Check,
   ChevronDown, CircleHelp, ClipboardList, Clock3, Cloud, Coffee, Cpu,
-  Database, Download, Flame, Gauge, House, Info, Menu, RefreshCw, Search,
+  Database, Download, Flame, Gauge, House, Info, Layers, Menu, RefreshCw, Search,
   Server, ShieldCheck, SlidersHorizontal, Thermometer, Users, Waves, Wifi,
   WifiOff, X, Zap, Shirt,
 } from "lucide-react";
@@ -381,7 +381,7 @@ function HeatHistoryChart({ readings, loading, method }) {
               <CartesianGrid stroke="var(--border)" strokeDasharray="3 4" vertical={false} />
               <XAxis dataKey="time" tick={{ fill: "var(--muted)", fontSize: 9 }} axisLine={false} tickLine={false} />
               <YAxis tick={{ fill: "var(--muted)", fontSize: 9 }} axisLine={false} tickLine={false} />
-              <Tooltip contentStyle={{ background: "var(--sidebar)", border: "1px solid var(--border)", borderRadius: 10, color: "var(--text)" }} />
+              <Tooltip contentStyle={{ background: "var(--card-top)", border: "1px solid var(--border)", borderRadius: 10, color: "var(--text)", boxShadow: "0 8px 20px rgb(15 23 42 / 12%)" }} />
               <Area type="monotone" dataKey="wbgt_c" name="WBGT °C" stroke="var(--danger)" fill="url(#wbgtFill)" strokeWidth={3} dot={{ r: 3, fill: "var(--danger)" }} activeDot={{ r: 5 }} />
             </AreaChart>
           </ResponsiveContainer>
@@ -1062,7 +1062,7 @@ function ImpactPage({ metrics }) {
           <CartesianGrid stroke="var(--border)" horizontal={false} />
           <XAxis type="number" tick={{ fill: "var(--muted)", fontSize: 10 }} axisLine={false} tickLine={false} />
           <YAxis type="category" dataKey="name" width={180} tick={{ fill: "var(--text)", fontSize: 10 }} axisLine={false} tickLine={false} />
-          <Tooltip contentStyle={{ background: "var(--sidebar)", border: "1px solid var(--border)", borderRadius: 10 }} />
+          <Tooltip contentStyle={{ background: "var(--card-top)", border: "1px solid var(--border)", borderRadius: 10, color: "var(--text)", boxShadow: "0 8px 20px rgb(15 23 42 / 12%)" }} />
           <Bar dataKey="output" name="Line output garments" radius={[0, 7, 7, 0]}>{chartData.map((item) => <Cell key={item.name} fill={item.fill} stroke={item.name.startsWith("Perfect") ? "var(--text)" : "none"} strokeDasharray={item.name.startsWith("Perfect") ? "5 4" : undefined} />)}</Bar>
         </BarChart></ResponsiveContainer></div>
         <p className="muted">No-rest output is shown for context and exceeds the restricted-heat worker-minute level of the matched comparison.</p>
@@ -1122,7 +1122,7 @@ function HistoryPage({ error, workers }) {
         <label className="field">From<input type="datetime-local" value={start} onChange={(event) => setStart(event.target.value)} /></label>
         <label className="field">To<input type="datetime-local" value={end} onChange={(event) => setEnd(event.target.value)} /></label>
       </div></section>
-      {byDay.length > 0 && <section className="card page-section"><div className="section-heading"><div><h2>Decisions over time</h2><p>Counts from the filtered API history.</p></div><CalendarDays size={18} /></div><div className="chart-box"><ResponsiveContainer width="100%" height="100%"><AreaChart data={byDay}><CartesianGrid stroke="var(--border)" strokeDasharray="3 4" /><XAxis dataKey="day" tick={{ fill: "var(--muted)", fontSize: 10 }} /><YAxis allowDecimals={false} tick={{ fill: "var(--muted)", fontSize: 10 }} /><Tooltip contentStyle={{ background: "var(--sidebar)", border: "1px solid var(--border)" }} /><Area dataKey="decisions" stroke="var(--lime)" fill="var(--safe-bg)" /></AreaChart></ResponsiveContainer></div></section>}
+      {byDay.length > 0 && <section className="card page-section"><div className="section-heading"><div><h2>Decisions over time</h2><p>Counts from the filtered API history.</p></div><CalendarDays size={18} /></div><div className="chart-box"><ResponsiveContainer width="100%" height="100%"><AreaChart data={byDay}><CartesianGrid stroke="var(--border)" strokeDasharray="3 4" /><XAxis dataKey="day" tick={{ fill: "var(--muted)", fontSize: 10 }} /><YAxis allowDecimals={false} tick={{ fill: "var(--muted)", fontSize: 10 }} /><Tooltip contentStyle={{ background: "var(--card-top)", border: "1px solid var(--border)", color: "var(--text)", boxShadow: "0 8px 20px rgb(15 23 42 / 12%)" }} /><Area dataKey="decisions" stroke="var(--lime)" fill="var(--safe-bg)" /></AreaChart></ResponsiveContainer></div></section>}
       {history.loading && !entries.length ? <SkeletonGrid count={2} /> : filtered.length ? <section className="card page-section"><div className="table-wrap"><table><thead><tr><th>ID</th><th>Date</th><th>Type</th><th>Supervisor note</th><th>First-slot assignment changes</th></tr></thead><tbody>{filtered.map((entry) => <tr key={entry.id}><td>{entry.id}</td><td>{new Date(entry.created_at).toLocaleString()}</td><td>{entry.status}</td><td>{entry.reason || "—"}</td><td>{firstSlotRationales(entry.plan, workers).join(" · ") || "No worker changes"}</td></tr>)}</tbody></table></div></section> : <EmptyState>No saved history matches these filters yet.</EmptyState>}
     </>
   );
